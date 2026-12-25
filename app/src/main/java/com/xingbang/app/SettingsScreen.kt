@@ -1,6 +1,7 @@
 package com.xingbang.app
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -25,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,6 +57,12 @@ fun SettingsScreen() {
     var wifiOnly by remember { mutableStateOf(SettingsStore.wifiOnly) }
     var testState by remember { mutableStateOf<String?>(null) }
     var testing by remember { mutableStateOf(false) }
+    var trBase by remember { mutableStateOf(SettingsStore.translateApiBase) }
+    var trKey by remember { mutableStateOf(SettingsStore.translateApiKey) }
+    var trModel by remember { mutableStateOf(SettingsStore.translateModel) }
+    var trTest by remember { mutableStateOf<String?>(null) }
+    var trTesting by remember { mutableStateOf(false) }
+    var cacheCount by remember { mutableIntStateOf(TranslationCache.count()) }
 
     Column(
         modifier = Modifier
@@ -202,18 +211,44 @@ fun SettingsScreen() {
                     }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "GitHub API 直连",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
+            val bestIp = NetworkConfig.apiIpRanked.filter { it.ok }.minByOrNull { it.latencyMs }
+            val bestApiMirror = NetworkConfig.apiMirrorRanked.filter { it.ok }.minByOrNull { it.latencyMs }
+            val apiRows = listOf(
+                Triple(
+                    "API 直连（系统 DNS）",
+                    if (NetworkConfig.apiLatencyMs >= 0) "${NetworkConfig.apiLatencyMs} ms" else "不可用",
+                    NetworkConfig.apiLatencyMs >= 0
+                ),
+                Triple(
+                    "API 优选 IP 直连",
+                    bestIp?.let { "${it.prefix} · ${it.latencyMs} ms" } ?: "不可用",
+                    bestIp != null
+                ),
+                Triple(
+                    "匿名 API 反代",
+                    bestApiMirror?.let { "${it.prefix.toHttpUrlOrNull()?.host ?: it.prefix} · ${it.latencyMs} ms" } ?: "不可用",
+                    bestApiMirror != null
                 )
-                Text(
-                    text = if (NetworkConfig.apiLatencyMs >= 0) "${NetworkConfig.apiLatencyMs} ms" else "不可用",
-                    fontSize = 11.5.sp,
-                    color = if (NetworkConfig.apiLatencyMs >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                )
+            )
+            apiRows.forEach { (label, value, ok) ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = value,
+                        fontSize = 11.5.sp,
+                        color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                    )
+                }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -237,7 +272,7 @@ fun SettingsScreen() {
             }
         }
         Text(
-            "启动时并发拉取 network-config.json（码云 / GitHub / jsDelivr 任一可用即可）并逐个测速，远程配置可随时热更新、不用发版；测速结果缓存在本机，断网时沿用上次结果。",
+            "启动时并发拉取 network-config.json（码云 / GitHub / jsDelivr 任一可用即可），同时测速下载镜像、API 候选 IP 和公共 API 反代；远程配置可随时热更新、不用发版。API 请求优先用测速选出的可用 IP 直连（只在本 App 内解析，不改系统 DNS、不装证书），匿名只读请求在直连不通时自动切到公共 API 反代；带 Token 的请求只走直连或自定义 API 地址，令牌不会经过第三方反代。",
             fontSize = 11.sp,
             lineHeight = 16.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -296,6 +331,191 @@ fun SettingsScreen() {
         }
         Text(
             "示例：前缀模式 https://gh-proxy.org/ ，或模板 https://example.com/?url={url}。自定义地址优先于自动线路，失败后仍会自动回退；加速站能看到下载链接与 IP，请只下载公开资源。",
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp)
+        )
+
+        SectionLabel("项目汉化")
+        SettingsCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "自动翻译非中文项目",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        "检测 README 与项目描述语言，非中文自动译为中文显示",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = SettingsStore.translateEnabled,
+                    onCheckedChange = { SettingsStore.updateTranslateEnabled(it) }
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "列表描述也翻译",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (SettingsStore.translateEnabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "榜单/分类/我的 卡片里的英文描述，后台异步翻译，不影响列表加载",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = SettingsStore.translateListDesc && SettingsStore.translateEnabled,
+                    enabled = SettingsStore.translateEnabled,
+                    onCheckedChange = { SettingsStore.updateTranslateListDesc(it) }
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text(
+                "翻译引擎",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = SettingsStore.translateEngine == "auto",
+                    onClick = { SettingsStore.updateTranslateEngine("auto") },
+                    label = { Text("自动（推荐）", fontSize = 11.5.sp) }
+                )
+                FilterChip(
+                    selected = SettingsStore.translateEngine == Translator.E_GOOGLE,
+                    onClick = { SettingsStore.updateTranslateEngine(Translator.E_GOOGLE) },
+                    label = { Text("Google 免费", fontSize = 11.5.sp) }
+                )
+                FilterChip(
+                    selected = SettingsStore.translateEngine == Translator.E_CUSTOM,
+                    onClick = { SettingsStore.updateTranslateEngine(Translator.E_CUSTOM) },
+                    label = { Text("自定义 API", fontSize = 11.5.sp) }
+                )
+            }
+            if (SettingsStore.translateEngine != Translator.E_GOOGLE) {
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = trBase,
+                    onValueChange = {
+                        trBase = it
+                        SettingsStore.updateTranslateApiBase(it)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("翻译接口地址（OpenAI 兼容）") },
+                    placeholder = { Text("https://api.siliconflow.cn/v1") },
+                    supportingText = {
+                        Text("填写兼容 /chat/completions 的接口，如硅基流动、DeepSeek、本地模型网关；模型需支持中文。", fontSize = 11.sp)
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp)
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = trKey,
+                    onValueChange = {
+                        trKey = it
+                        SettingsStore.updateTranslateApiKey(it)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("API Key（可选）") },
+                    supportingText = {
+                        Text("填写后「自动」模式会优先用它翻译，质量更稳定；留空则使用免费接口兜底。仅保存在本机。", fontSize = 11.sp)
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    visualTransformation = PasswordVisualTransformation()
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(
+                    value = trModel,
+                    onValueChange = {
+                        trModel = it
+                        SettingsStore.updateTranslateModel(it)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("模型名称") },
+                    placeholder = { Text("Qwen/Qwen2.5-7B-Instruct") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    onClick = {
+                        trTesting = true
+                        trTest = "翻译中…"
+                        scope.launch {
+                            val r = Translator.translate("Hello world, this is a translation test for Xingbang.")
+                            trTesting = false
+                            trTest = if (r.isNullOrBlank()) {
+                                "失败：翻译接口不可用"
+                            } else {
+                                "→ $r（${Translator.lastEngine ?: "缓存"}）"
+                            }
+                        }
+                    },
+                    enabled = !trTesting && SettingsStore.translateEnabled,
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(if (trTesting) "翻译中…" else "测试翻译", fontSize = 12.5.sp)
+                }
+                val st = trTest
+                if (st != null) {
+                    Text(
+                        text = st,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = if (st.startsWith("失败")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 10.dp)
+                    )
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "本地译文缓存 $cacheCount 条",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        TranslationCache.clear()
+                        cacheCount = 0
+                    },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("清空缓存", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        Text(
+            "汉化只翻 README 正文与项目描述：代码块、行内代码、链接地址、图片与表格结构原样保留，排版不会乱。翻译在后台异步进行，先显示原文、译完自动切换，不阻塞页面打开；译文按内容缓存，再次打开零请求。",
             fontSize = 11.sp,
             lineHeight = 16.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -366,7 +586,7 @@ fun SettingsScreen() {
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    "0.3.0 · MVP",
+                    "0.5.0 · MVP",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -50,6 +50,7 @@ class MainActivity : ComponentActivity() {
         SettingsStore.init(applicationContext)
         DownloadStore.init(applicationContext)
         NetworkConfig.init(applicationContext)
+        Translator.init(applicationContext)
         setContent {
             XingbangTheme {
                 XingbangApp()

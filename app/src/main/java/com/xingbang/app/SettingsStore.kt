@@ -13,6 +13,12 @@ object SettingsStore {
     private const val KEY_ACCEL = "download_accel"
     private const val KEY_WIFI_ONLY = "wifi_only"
     private const val KEY_MIRRORS_ENABLED = "mirrors_enabled"
+    private const val KEY_TRANSLATE_ENABLED = "translate_enabled"
+    private const val KEY_TRANSLATE_LIST = "translate_list_desc"
+    private const val KEY_TRANSLATE_ENGINE = "translate_engine"
+    private const val KEY_TRANSLATE_BASE = "translate_api_base"
+    private const val KEY_TRANSLATE_KEY = "translate_api_key"
+    private const val KEY_TRANSLATE_MODEL = "translate_model"
 
     private lateinit var prefs: SharedPreferences
     private var initialized = false
@@ -28,6 +34,22 @@ object SettingsStore {
     var mirrorsEnabled by mutableStateOf(true)
         private set
 
+    /** 项目汉化：自动检测语言，非中文自动翻译为中文。 */
+    var translateEnabled by mutableStateOf(true)
+        private set
+    /** 列表卡片里的英文项目描述也翻译。 */
+    var translateListDesc by mutableStateOf(true)
+        private set
+    /** auto / google / custom */
+    var translateEngine by mutableStateOf("auto")
+        private set
+    var translateApiBase by mutableStateOf("https://api.siliconflow.cn/v1")
+        private set
+    var translateApiKey by mutableStateOf("")
+        private set
+    var translateModel by mutableStateOf("Qwen/Qwen2.5-7B-Instruct")
+        private set
+
     fun init(context: Context) {
         if (initialized) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -36,7 +58,45 @@ object SettingsStore {
         downloadAccel = prefs.getString(KEY_ACCEL, "") ?: ""
         wifiOnly = prefs.getBoolean(KEY_WIFI_ONLY, false)
         mirrorsEnabled = prefs.getBoolean(KEY_MIRRORS_ENABLED, true)
+        translateEnabled = prefs.getBoolean(KEY_TRANSLATE_ENABLED, true)
+        translateListDesc = prefs.getBoolean(KEY_TRANSLATE_LIST, true)
+        translateEngine = prefs.getString(KEY_TRANSLATE_ENGINE, "auto") ?: "auto"
+        translateApiBase = prefs.getString(KEY_TRANSLATE_BASE, null)?.takeIf { it.isNotBlank() }
+            ?: "https://api.siliconflow.cn/v1"
+        translateApiKey = prefs.getString(KEY_TRANSLATE_KEY, "") ?: ""
+        translateModel = prefs.getString(KEY_TRANSLATE_MODEL, null)?.takeIf { it.isNotBlank() }
+            ?: "Qwen/Qwen2.5-7B-Instruct"
         initialized = true
+    }
+
+    fun updateTranslateEnabled(value: Boolean) {
+        translateEnabled = value
+        prefs.edit().putBoolean(KEY_TRANSLATE_ENABLED, value).apply()
+    }
+
+    fun updateTranslateListDesc(value: Boolean) {
+        translateListDesc = value
+        prefs.edit().putBoolean(KEY_TRANSLATE_LIST, value).apply()
+    }
+
+    fun updateTranslateEngine(value: String) {
+        translateEngine = value
+        prefs.edit().putString(KEY_TRANSLATE_ENGINE, value).apply()
+    }
+
+    fun updateTranslateApiBase(value: String) {
+        translateApiBase = value
+        prefs.edit().putString(KEY_TRANSLATE_BASE, value).apply()
+    }
+
+    fun updateTranslateApiKey(value: String) {
+        translateApiKey = value
+        prefs.edit().putString(KEY_TRANSLATE_KEY, value).apply()
+    }
+
+    fun updateTranslateModel(value: String) {
+        translateModel = value
+        prefs.edit().putString(KEY_TRANSLATE_MODEL, value).apply()
     }
 
     fun updateApiBase(value: String) {

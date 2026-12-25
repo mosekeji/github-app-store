@@ -11,11 +11,13 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 /**
@@ -34,6 +36,10 @@ object NetworkConfig {
     private const val KEY_SOURCE = "source"
     private const val KEY_VERSION = "version"
     private const val KEY_API_LATENCY = "api_latency"
+    private const val KEY_API_MIRRORS = "api_mirrors"
+    private const val KEY_API_MIRROR_RANKED = "api_mirror_ranked"
+    private const val KEY_API_IPS = "api_ips"
+    private const val KEY_API_IP_RANKED = "api_ip_ranked"
 
     /** 远程配置源（并发请求，取最先成功的）；配置可随时在仓库里热更新，不用发版。 */
     private val CONFIG_URLS = listOf(
@@ -54,6 +60,34 @@ object NetworkConfig {
 
     private const val PROBE = "https://raw.githubusercontent.com/github/gitignore/main/README.md"
     private const val MAX_MIRRORS = 12
+
+    /**
+     * API 匿名只读请求可用的公共反代前缀（形如 https://gh-proxy.org/，拼接 https://api.github.com/...）。
+     * 仅用于「未登录 + GET + 公开接口」的兜底；带 Token 的请求不会走这些地址。
+     */
+    private val DEFAULT_API_MIRRORS = listOf(
+        "https://gh-proxy.org/",
+        "https://gh-proxy.com/"
+    )
+
+    /** api.github.com 的候选直连 IP（应用内测速后选用，不改系统 DNS、不装证书）。 */
+    private val DEFAULT_API_IPS = listOf(
+        "20.205.243.168",
+        "140.82.112.6",
+        "140.82.113.6",
+        "140.82.114.6",
+        "140.82.116.6",
+        "140.82.121.6",
+        "20.27.177.113",
+        "20.200.245.247",
+        "20.233.83.145",
+        "4.237.22.38",
+        "4.208.26.197"
+    )
+
+    private const val API_SAMPLE = "https://api.github.com/rate_limit"
+    private const val API_META = "https://api.github.com/meta"
+    private const val MAX_API_IPS = 16
     private const val UA = "Xingbang/0.3 (Android)"
 
     private lateinit var prefs: SharedPreferences
@@ -67,6 +101,18 @@ object NetworkConfig {
     var ranked by mutableStateOf<List<MirrorProbe>>(emptyList())
         private set
     var apiLatencyMs by mutableStateOf(-1L)
+        private set
+
+    /** 公共 API 反代候选与测速结果（仅匿名 GET 兜底使用）。 */
+    var apiMirrors by mutableStateOf<List<String>>(emptyList())
+        private set
+    var apiMirrorRanked by mutableStateOf<List<MirrorProbe>>(emptyList())
+        private set
+
+    /** api.github.com 候选 IP 与测速结果（MirrorProbe.prefix 字段存放 IP 字符串）。 */
+    var apiIps by mutableStateOf<List<String>>(emptyList())
+        private set
+    var apiIpRanked by mutableStateOf<List<MirrorProbe>>(emptyList())
         private set
     var lastUpdatedAt by mutableStateOf(0L)
         private set
@@ -94,13 +140,29 @@ object NetworkConfig {
     fun init(context: Context) {
         if (initialized) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        mirrors = decodeMirrors(prefs.getString(KEY_MIRRORS, null)).ifEmpty { DEFAULT_MIRRORS }
-        ranked = decodeRanked(prefs.getString(KEY_RANKED, null))
+        mirrors = decodeList(prefs.getString(KEY_MIRRORS, null)).ifEmpty { DEFAULT_MIRRORS }
+        ranked = decodeProbes(prefs.getString(KEY_RANKED, null))
         lastUpdatedAt = prefs.getLong(KEY_UPDATED_AT, 0L)
         source = prefs.getString(KEY_SOURCE, null)?.takeIf { it.isNotBlank() } ?: "内置默认"
         configVersion = prefs.getInt(KEY_VERSION, 0)
         apiLatencyMs = prefs.getLong(KEY_API_LATENCY, -1L)
+        apiMirrors = decodeList(prefs.getString(KEY_API_MIRRORS, null)).ifEmpty { DEFAULT_API_MIRRORS }
+        apiIps = decodeList(prefs.getString(KEY_API_IPS, null)).ifEmpty { DEFAULT_API_IPS }
+        apiMirrorRanked = decodeProbes(prefs.getString(KEY_API_MIRROR_RANKED, null))
+        apiIpRanked = decodeProbes(prefs.getString(KEY_API_IP_RANKED, null))
         initialized = true
+    }
+
+    /** 公共 API 反代按测速结果排序（可用且最快的在前，未探测的在后）。 */
+    fun apiMirrorOrder(): List<String> {
+        val ok = apiMirrorRanked.filter { it.ok }.sortedBy { it.latencyMs }.map { it.prefix }
+        val rest = apiMirrors.filter { it !in ok }
+        return (ok + rest).distinct()
+    }
+
+    /** 已测速确认可用的 api.github.com 直连 IP（延迟升序）；为空时由 OkHttp 回落系统 DNS。 */
+    fun apiIpOrder(): List<String> {
+        return apiIpRanked.filter { it.ok }.sortedBy { it.latencyMs }.map { it.prefix }
     }
 
     /** 按当前测速结果排序的候选镜像（测速通过的按延迟升序在前，未探测/失败的保持原顺序在后）。 */
@@ -133,6 +195,10 @@ object NetworkConfig {
         mirrors = result.mirrors
         ranked = result.probes
         apiLatencyMs = result.apiLatencyMs
+        apiMirrors = result.apiMirrors
+        apiMirrorRanked = result.apiMirrorProbes
+        apiIps = result.apiIps
+        apiIpRanked = result.apiIpProbes
         lastUpdatedAt = System.currentTimeMillis()
         source = result.source
         configVersion = result.version
@@ -141,15 +207,32 @@ object NetworkConfig {
         return true
     }
 
-    private data class RemoteConfig(val mirrors: List<String>, val version: Int, val source: String)
+    private data class RemoteConfig(
+        val mirrors: List<String>,
+        val version: Int,
+        val source: String,
+        val apiMirrors: List<String>,
+        val apiIps: List<String>
+    )
 
     private data class RefreshResult(
         val mirrors: List<String>,
         val probes: List<MirrorProbe>,
+        val apiMirrors: List<String>,
+        val apiMirrorProbes: List<MirrorProbe>,
+        val apiIps: List<String>,
+        val apiIpProbes: List<MirrorProbe>,
         val apiLatencyMs: Long,
         val source: String,
         val version: Int,
         val warning: String?
+    )
+
+    private data class ProbeBundle(
+        val dl: List<MirrorProbe>,
+        val apiMirrors: List<MirrorProbe>,
+        val apiIps: List<MirrorProbe>,
+        val apiLatency: Long
     )
 
     private fun doRefresh(): RefreshResult {
@@ -161,16 +244,46 @@ object NetworkConfig {
             .filter { it.startsWith("https://") && it.length <= 200 }
             .distinct()
             .take(MAX_MIRRORS)
-        val probes = probeMirrors(baseList)
-        val api = probeApi()
-        val ok = probes.count { it.ok }
+        val apiMirrorList = (remote?.apiMirrors?.takeIf { it.isNotEmpty() }
+            ?: apiMirrors.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_API_MIRRORS)
+            .map { it.trim() }
+            .filter { it.startsWith("https://") && it.length <= 200 }
+            .distinct()
+            .take(6)
+        val apiIpList = (remote?.apiIps?.takeIf { it.isNotEmpty() }
+            ?: apiIps.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_API_IPS)
+            .map { it.trim() }
+            .filter { it.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")) }
+            .distinct()
+            .take(MAX_API_IPS)
+
+        val bundle = runBlocking {
+            val a = async(Dispatchers.IO) { probeMirrors(baseList) }
+            val b = async(Dispatchers.IO) { probeApiMirrors(apiMirrorList) }
+            val c = async(Dispatchers.IO) { probeApiIps(apiIpList) }
+            val d = async(Dispatchers.IO) { probeApi() }
+            ProbeBundle(a.await(), b.await(), c.await(), d.await())
+        }
+        val ok = bundle.dl.count { it.ok }
+        val apiOk = bundle.apiIps.count { it.ok } + bundle.apiMirrors.count { it.ok }
+        val warning = when {
+            ok == 0 -> "所有下载加速线路均不可用，文件将直连 GitHub 下载"
+            apiOk == 0 && bundle.apiLatency < 0 -> "API 直连与所有加速线路均不可用，请检查网络或切换网络后重试"
+            else -> null
+        }
         return RefreshResult(
             mirrors = baseList,
-            probes = probes,
-            apiLatencyMs = api,
+            probes = bundle.dl,
+            apiMirrors = apiMirrorList,
+            apiMirrorProbes = bundle.apiMirrors,
+            apiIps = apiIpList,
+            apiIpProbes = bundle.apiIps,
+            apiLatencyMs = bundle.apiLatency,
             source = remote?.source ?: if (lastUpdatedAt > 0) source else "内置默认",
             version = remote?.version ?: configVersion,
-            warning = if (ok == 0) "所有加速线路均不可用，文件将直连 GitHub 下载" else null
+            warning = warning
         )
     }
 
@@ -214,9 +327,25 @@ object NetworkConfig {
             return RemoteConfig(
                 mirrors = list.distinct().take(MAX_MIRRORS),
                 version = obj.optInt("version", 0),
-                source = label
+                source = label,
+                apiMirrors = readStringArray(obj.optJSONArray("api_mirrors"))
+                    .filter { it.startsWith("https://") && it.length <= 200 }
+                    .take(6),
+                apiIps = readStringArray(obj.optJSONArray("api_ips"))
+                    .filter { it.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")) }
+                    .take(MAX_API_IPS)
             )
         }
+    }
+
+    private fun readStringArray(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<String>()
+        for (i in 0 until arr.length()) {
+            val v = arr.optString(i).trim()
+            if (v.isNotEmpty()) out.add(v)
+        }
+        return out
     }
 
     private fun probeMirrors(list: List<String>): List<MirrorProbe> = runBlocking {
@@ -241,6 +370,71 @@ object NetworkConfig {
             }
         } catch (_: Exception) {
             MirrorProbe(prefix, -1L, false)
+        }
+    }
+
+    /** 探测公共 API 反代是否可用（匿名 /rate_limit，不消耗额外配额）。 */
+    private fun probeApiMirrors(list: List<String>): List<MirrorProbe> = runBlocking {
+        coroutineScope {
+            list.map { prefix -> async(Dispatchers.IO) { probeApiMirrorOne(prefix) } }.awaitAll()
+        }
+    }
+
+    private fun probeApiMirrorOne(prefix: String): MirrorProbe {
+        val start = System.nanoTime()
+        return try {
+            val request = Request.Builder()
+                .url(prefix + API_SAMPLE)
+                .header("User-Agent", UA)
+                .header("Accept", "application/vnd.github+json")
+                .build()
+            probeClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                val ok = response.code == 200 && body.contains("\"rate\"") && body.length < 8 * 1024
+                MirrorProbe(prefix, if (ok) (System.nanoTime() - start) / 1_000_000 else -1L, ok)
+            }
+        } catch (_: Exception) {
+            MirrorProbe(prefix, -1L, false)
+        }
+    }
+
+    /**
+     * 逐个候选 IP 探测 api.github.com：指定 IP 建连（TLS SNI 与证书校验仍按 api.github.com），
+     * 要求 HTTP 200 且返回有效的 /meta 内容，避免把“能握手但指向错误站点”的假边缘 IP 选进来。
+     */
+    private fun probeApiIps(list: List<String>): List<MirrorProbe> = runBlocking {
+        coroutineScope {
+            list.map { ip -> async(Dispatchers.IO) { probeApiIpOne(ip) } }.awaitAll()
+        }
+    }
+
+    private fun probeApiIpOne(ip: String): MirrorProbe {
+        val start = System.nanoTime()
+        return try {
+            val ipClient = OkHttpClient.Builder()
+                .connectTimeout(4, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .callTimeout(7, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> =
+                        listOf(InetAddress.getByName(ip))
+                })
+                .build()
+            val request = Request.Builder()
+                .url(API_META)
+                .header("User-Agent", UA)
+                .header("Accept", "application/vnd.github+json")
+                .build()
+            ipClient.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                val ok = response.code == 200 &&
+                    (body.contains("verifiable_password_authentication") || body.contains("ssh_key_fingerprints"))
+                MirrorProbe(ip, if (ok) (System.nanoTime() - start) / 1_000_000 else -1L, ok)
+            }
+        } catch (_: Exception) {
+            MirrorProbe(ip, -1L, false)
         }
     }
 
@@ -274,18 +468,17 @@ object NetworkConfig {
     private fun persist() {
         val mirrorArr = JSONArray()
         mirrors.forEach { mirrorArr.put(it) }
-        val rankArr = JSONArray()
-        ranked.forEach { p ->
-            rankArr.put(
-                JSONObject()
-                    .put("p", p.prefix)
-                    .put("ms", p.latencyMs)
-                    .put("ok", p.ok)
-            )
-        }
+        val apiMirrorArr = JSONArray()
+        apiMirrors.forEach { apiMirrorArr.put(it) }
+        val apiIpArr = JSONArray()
+        apiIps.forEach { apiIpArr.put(it) }
         prefs.edit()
             .putString(KEY_MIRRORS, mirrorArr.toString())
-            .putString(KEY_RANKED, rankArr.toString())
+            .putString(KEY_RANKED, encodeProbes(ranked))
+            .putString(KEY_API_MIRRORS, apiMirrorArr.toString())
+            .putString(KEY_API_MIRROR_RANKED, encodeProbes(apiMirrorRanked))
+            .putString(KEY_API_IPS, apiIpArr.toString())
+            .putString(KEY_API_IP_RANKED, encodeProbes(apiIpRanked))
             .putLong(KEY_UPDATED_AT, lastUpdatedAt)
             .putString(KEY_SOURCE, source)
             .putInt(KEY_VERSION, configVersion)
@@ -293,14 +486,27 @@ object NetworkConfig {
             .apply()
     }
 
-    private fun decodeMirrors(raw: String?): List<String> {
+    private fun encodeProbes(list: List<MirrorProbe>): String {
+        val arr = JSONArray()
+        list.forEach { p ->
+            arr.put(
+                JSONObject()
+                    .put("p", p.prefix)
+                    .put("ms", p.latencyMs)
+                    .put("ok", p.ok)
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeList(raw: String?): List<String> {
         if (raw.isNullOrBlank()) return emptyList()
         return try {
             val arr = JSONArray(raw)
             val list = ArrayList<String>()
             for (i in 0 until arr.length()) {
                 val s = arr.optString(i).trim()
-                if (s.startsWith("https://")) list.add(s)
+                if (s.isNotEmpty()) list.add(s)
             }
             list
         } catch (_: Exception) {
@@ -308,7 +514,7 @@ object NetworkConfig {
         }
     }
 
-    private fun decodeRanked(raw: String?): List<MirrorProbe> {
+    private fun decodeProbes(raw: String?): List<MirrorProbe> {
         if (raw.isNullOrBlank()) return emptyList()
         return try {
             val arr = JSONArray(raw)
@@ -316,7 +522,7 @@ object NetworkConfig {
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val p = o.optString("p")
-                if (p.startsWith("https://")) {
+                if (p.isNotBlank()) {
                     list.add(MirrorProbe(p, o.optLong("ms", -1L), o.optBoolean("ok", false)))
                 }
             }

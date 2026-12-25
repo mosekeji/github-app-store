@@ -21,6 +21,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,7 +35,31 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
+
+/**
+ * 自动把非中文文本显示为中文（项目描述等短文本）。
+ * 先显示原文，译文到达后替换；失败或无开关时保持原文。命中缓存时同步返回，不闪烁。
+ */
+@Composable
+fun rememberAutoTranslated(
+    text: String?,
+    enabled: Boolean,
+    maxChars: Int = 400
+): String? {
+    if (text.isNullOrBlank() || !enabled) return text
+    val trimmed = remember(text) { text.trim() }
+    if (LangDetect.isChinese(trimmed) || trimmed.length > maxChars) return text
+    var out by remember(trimmed, enabled) { mutableStateOf<String?>(TranslationCache.peek(trimmed)) }
+    LaunchedEffect(trimmed, enabled) {
+        if (out != null) return@LaunchedEffect
+        val r = withContext(Dispatchers.IO) { Translator.translate(trimmed) }
+        if (!r.isNullOrBlank()) out = r
+    }
+    return out ?: text
+}
 
 fun formatCount(value: Int): String =
     if (value >= 10_000) String.format(Locale.US, "%.1f 万", value / 10_000.0) else value.toString()
@@ -164,8 +193,13 @@ fun RepoCard(repo: Repo, rank: Int?, modifier: Modifier = Modifier, onClick: () 
                 )
                 if (!repo.description.isNullOrBlank()) {
                     Spacer(Modifier.height(3.dp))
-                    Text(
+                    val desc = rememberAutoTranslated(
                         text = repo.description,
+                        enabled = SettingsStore.translateEnabled && SettingsStore.translateListDesc,
+                        maxChars = 300
+                    )
+                    Text(
+                        text = desc ?: repo.description,
                         fontSize = 12.sp,
                         lineHeight = 17.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

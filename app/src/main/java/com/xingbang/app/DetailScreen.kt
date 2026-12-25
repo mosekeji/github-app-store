@@ -36,6 +36,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -71,6 +72,17 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
     var readmeLoading by remember { mutableStateOf(true) }
     var readmeError by remember { mutableStateOf<String?>(null) }
     var readmeTick by remember { mutableIntStateOf(0) }
+    var translateTick by remember { mutableIntStateOf(0) }
+
+    // 项目汉化状态：原文先渲染，译文后台异步完成后整体替换。
+    var translatedText by remember { mutableStateOf<String?>(null) }
+    var translating by remember { mutableStateOf(false) }
+    var progressDone by remember { mutableIntStateOf(0) }
+    var progressTotal by remember { mutableIntStateOf(0) }
+    var translateError by remember { mutableStateOf<String?>(null) }
+    var translateTruncated by remember { mutableStateOf(false) }
+    var translateNotNeeded by remember { mutableStateOf(false) }
+    var showOriginal by remember { mutableStateOf(false) }
 
     var sheetVisible by remember { mutableStateOf(false) }
     var releases by remember { mutableStateOf<List<ReleaseInfo>?>(null) }
@@ -91,6 +103,46 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
             readmeError = e.message ?: "README 加载失败"
         } finally {
             readmeLoading = false
+        }
+    }
+
+    LaunchedEffect(readme, SettingsStore.translateEnabled, translateTick) {
+        val d = readme
+        translatedText = null
+        translateError = null
+        translateTruncated = false
+        translateNotNeeded = false
+        showOriginal = false
+        translating = false
+        progressDone = 0
+        progressTotal = 0
+        if (d == null) return@LaunchedEffect
+        if (!SettingsStore.translateEnabled || !d.renderable) {
+            translateNotNeeded = true
+            return@LaunchedEffect
+        }
+        if (LangDetect.isChineseMarkdown(d.text)) {
+            translateNotNeeded = true
+            return@LaunchedEffect
+        }
+        translating = true
+        try {
+            val res = MarkdownTranslator.translate(d.text) { done, total ->
+                progressDone = done
+                progressTotal = total
+            }
+            if (res != null && res.markdown != d.text) {
+                translatedText = res.markdown
+                translateTruncated = res.truncated
+            } else {
+                translateError = "翻译服务暂不可用，可在「设置 → 项目汉化」配置翻译接口"
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            translateError = e.message ?: "翻译失败"
+        } finally {
+            translating = false
         }
     }
 
@@ -170,14 +222,30 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
                 }
                 if (!repo.description.isNullOrBlank()) {
                     Spacer(Modifier.height(8.dp))
-                    Text(
+                    val desc = rememberAutoTranslated(
                         text = repo.description,
-                        fontSize = 12.5.sp,
-                        lineHeight = 18.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
+                        enabled = SettingsStore.translateEnabled,
+                        maxChars = 600
                     )
+                    Row(verticalAlignment = Alignment.Top) {
+                        Text(
+                            text = desc ?: repo.description,
+                            modifier = Modifier.weight(1f),
+                            fontSize = 12.5.sp,
+                            lineHeight = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (desc != null && desc != repo.description) {
+                            Spacer(Modifier.width(6.dp))
+                            PillTag(
+                                text = "译",
+                                color = MaterialTheme.colorScheme.primary,
+                                background = MaterialTheme.colorScheme.primaryContainer
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 RepoMetaRow(repo)
@@ -218,6 +286,10 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
             shadowElevation = 1.dp
         ) {
             val doc = readme
+            val showBar = doc != null && doc.renderable && SettingsStore.translateEnabled && !translateNotNeeded
+            val displayDoc = if (doc != null && !showOriginal && translatedText != null) {
+                doc.copy(text = translatedText!!)
+            } else doc
             when {
                 readmeLoading && doc == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -237,8 +309,32 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
                     MessageState(emoji = "📄", title = "该仓库没有 README", message = "仍可点击上方按钮下载 Release 文件。")
                 }
 
+                showBar -> Column(Modifier.fillMaxSize()) {
+                    TranslateBar(
+                        translating = translating,
+                        done = progressDone,
+                        total = progressTotal,
+                        hasTranslation = translatedText != null,
+                        showOriginal = showOriginal,
+                        error = translateError,
+                        truncated = translateTruncated,
+                        onToggle = { showOriginal = !showOriginal },
+                        onRetry = { translateTick++ }
+                    )
+                    ReadmeWebView(
+                        doc = displayDoc ?: doc,
+                        owner = repo.owner,
+                        repo = repo.name,
+                        branch = repo.defaultBranch,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        refreshing = readmeLoading,
+                        onRefresh = { readmeTick++ },
+                        reloadKey = readmeTick + if (showOriginal) 0 else 1000
+                    )
+                }
+
                 else -> ReadmeWebView(
-                    doc = doc,
+                    doc = displayDoc ?: doc,
                     owner = repo.owner,
                     repo = repo.name,
                     branch = repo.defaultBranch,
@@ -547,6 +643,108 @@ private fun assetPlatform(name: String): String? {
         n.endsWith(".deb") || n.endsWith(".rpm") || n.endsWith(".appimage") -> "Linux"
         n.endsWith(".jar") -> "Java"
         else -> null
+    }
+}
+
+@Composable
+private fun TranslateBar(
+    translating: Boolean,
+    done: Int,
+    total: Int,
+    hasTranslation: Boolean,
+    showOriginal: Boolean,
+    error: String?,
+    truncated: Boolean,
+    onToggle: () -> Unit,
+    onRetry: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "译",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Column(Modifier.weight(1f)) {
+                when {
+                    translating -> Text(
+                        "正在译为中文 ${if (total > 0) done * 100 / total else 0}% · 可先看原文",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+
+                    hasTranslation -> Text(
+                        when {
+                            showOriginal -> "当前显示原文"
+                            truncated -> "已译为中文（超长部分保留原文）"
+                            else -> "已译为中文 · 代码、链接与图片保持原样"
+                        },
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    error != null -> Text(
+                        error,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    else -> Text(
+                        "正在准备翻译…",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (hasTranslation) {
+                TextButton(
+                    onClick = onToggle,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text(if (showOriginal) "查看译文" else "查看原文", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            } else if (!translating && error != null) {
+                TextButton(
+                    onClick = onRetry,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(30.dp)
+                ) {
+                    Text("重试", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        if (translating) {
+            val frac = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else 0f
+            LinearProgressIndicator(
+                progress = { frac },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.outline
+            )
+        }
     }
 }
 

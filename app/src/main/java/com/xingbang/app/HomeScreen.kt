@@ -267,7 +267,7 @@ fun HomeScreen(
                     val errText = buildString {
                         append(error ?: "")
                         if (error?.contains("网络连接失败") == true) {
-                            append("\n可在「设置」里填写自定义 API 地址，或填写只读 Token 后重试。")
+                            append("\n已自动尝试直连优选 IP 与匿名 API 反代；仍失败可在「设置」里填写自定义 API 地址，或更换网络后重试。")
                         }
                     }
                     MessageState(

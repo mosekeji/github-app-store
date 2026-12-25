@@ -1,6 +1,7 @@
 package com.xingbang.app
 
 import android.util.Base64
+import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -10,6 +11,7 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.InetAddress
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentHashMap
@@ -19,8 +21,28 @@ class ApiException(val status: Int, message: String) : IOException(message)
 
 object GithubApi {
     private const val UA = "Xingbang/0.1 (Android; https://github.com)"
+    private const val CANONICAL = "https://api.github.com"
+
+    /**
+     * 应用内 DNS（借鉴 FastGithub「解析结果测速 + 优选 IP」的思路，但不改系统 DNS、不装证书）：
+     * api.github.com 优先返回启动时测出的可用 IP，均不可用时回落系统 DNS。
+     */
+    private val githubDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            if (hostname == "api.github.com") {
+                val ips = runCatching { NetworkConfig.apiIpOrder() }.getOrNull().orEmpty()
+                if (ips.isNotEmpty()) {
+                    val parsed = ips.mapNotNull { ip -> runCatching { InetAddress.getByName(ip) }.getOrNull() }
+                    if (parsed.isNotEmpty()) return parsed
+                }
+            }
+            return Dns.SYSTEM.lookup(hostname)
+        }
+    }
+
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
+        .dns(githubDns)
+        .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
         .callTimeout(50, TimeUnit.SECONDS)
         .build()
@@ -42,13 +64,59 @@ object GithubApi {
         return value
     }
 
+    /** 一条 API 线路：base 为自定义 API 地址或直连地址；prefix=true 时为镜像/反代前缀拼接。 */
+    private data class Route(val label: String, val base: String, val prefix: Boolean) {
+        fun resolve(canonical: String): String =
+            if (prefix) base + canonical else base + canonical.removePrefix(CANONICAL)
+    }
+
+    /** 统一生成规范 URL（https://api.github.com/...），实际请求时再按候选线路映射。 */
     private fun apiUrl(path: String, vararg query: Pair<String, String>): String {
-        val base = SettingsStore.normalizedApiBase
-        val builder = (base + path).toHttpUrlOrNull()?.newBuilder()
-            ?: throw ApiException(0, "API 地址无效：$base。请在「设置」里填写以 https:// 开头的地址。")
+        val builder = (CANONICAL + path).toHttpUrlOrNull()?.newBuilder()
+            ?: throw ApiException(0, "API 地址无效：$CANONICAL")
         query.forEach { (k, v) -> builder.addQueryParameter(k, v) }
         return builder.build().toString()
     }
+
+    private fun customBase(): String {
+        val base = runCatching { SettingsStore.normalizedApiBase }.getOrDefault(CANONICAL)
+        return if (base == CANONICAL) "" else base
+    }
+
+    /** 账号/私有类接口强制只走可信线路，绝不交给公共反代。 */
+    private fun isPrivateApi(canonical: String): Boolean {
+        val path = canonical.removePrefix(CANONICAL)
+        return path.startsWith("/user") || path.startsWith("/notifications") ||
+            path.startsWith("/applications") || path.startsWith("/app/") ||
+            path.startsWith("/installation") || path.startsWith("/gists")
+    }
+
+    /**
+     * 候选线路顺序：
+     * 1. 用户在设置里填写的自定义 API 地址（可信，可用于任何请求）
+     * 2. 直连 api.github.com（配合优选 IP 的 OkHttp Dns）
+     * 3. 仅「未登录 + 只读 + 公开接口」追加公共 API 反代（失败自动切换）
+     */
+    private fun routesFor(canonical: String, hasToken: Boolean, write: Boolean): List<Route> {
+        val out = ArrayList<Route>()
+        val custom = customBase()
+        if (custom.isNotEmpty() && custom.startsWith("https://")) {
+            out.add(Route("自定义 API", custom, false))
+        }
+        out.add(Route("直连", CANONICAL, false))
+        if (!write && !hasToken && !isPrivateApi(canonical)) {
+            val mirrors = runCatching { NetworkConfig.apiMirrorOrder() }.getOrDefault(emptyList())
+            mirrors.forEach { prefix ->
+                if (prefix.startsWith("https://") && prefix.length <= 200) {
+                    out.add(Route(prefix.toHttpUrlOrNull()?.host ?: prefix, prefix, true))
+                }
+            }
+        }
+        return out.distinctBy { (if (it.prefix) "p:" else "d:") + it.base }
+    }
+
+    /** 403 限流 / 429 / 5xx 时换下一条线路再试（仅只读请求会多线路）。 */
+    private fun shouldFailover(code: Int): Boolean = code == 403 || code == 429 || code >= 500
 
     private fun newRequest(
         url: String,
@@ -70,38 +138,61 @@ object GithubApi {
         accept: String = "application/vnd.github+json",
         tokenOverride: String? = null
     ): Response {
-        val request = try {
-            newRequest(url, accept, tokenOverride)
-        } catch (e: IllegalArgumentException) {
-            throw ApiException(0, "请求地址无效：${e.message ?: url}")
+        val token = (tokenOverride ?: SettingsStore.githubToken).trim()
+        val routes = routesFor(url, hasToken = token.isNotEmpty(), write = false)
+        var firstError: IOException? = null
+        var lastResponse: Response? = null
+        for ((index, route) in routes.withIndex()) {
+            val finalUrl = route.resolve(url)
+            val request = try {
+                newRequest(finalUrl, accept, tokenOverride)
+            } catch (e: IllegalArgumentException) {
+                throw ApiException(0, "请求地址无效：${e.message ?: finalUrl}")
+            }
+            val response = try {
+                client.newCall(request).execute()
+            } catch (e: IOException) {
+                if (firstError == null) firstError = e
+                continue
+            }
+            if (index < routes.lastIndex && shouldFailover(response.code)) {
+                lastResponse?.close()
+                lastResponse = response
+                continue
+            }
+            lastResponse?.close()
+            return response
         }
-        return try {
-            client.newCall(request).execute()
-        } catch (e: IOException) {
-            throw ApiException(0, "网络连接失败：${e.message ?: "请检查网络"}")
-        }
+        lastResponse?.let { return it }
+        val detail = firstError?.message ?: "请检查网络"
+        val tried = if (routes.size > 1) {
+            "（已自动尝试 ${routes.size} 条线路：${routes.joinToString(" / ") { it.label }}）"
+        } else ""
+        throw ApiException(0, "网络连接失败：$detail$tried")
     }
 
-    /** 发送带 JSON 请求体的写操作（POST / PATCH / PUT / DELETE）。 */
+    /** 发送带 JSON 请求体的写操作（POST / PATCH / PUT / DELETE）；不重试，避免重复执行。 */
     private fun executeJson(
         method: String,
         url: String,
         body: JSONObject? = null,
         tokenOverride: String? = null
     ): Response {
+        val token = (tokenOverride ?: SettingsStore.githubToken).trim()
+        val route = routesFor(url, hasToken = token.isNotEmpty(), write = true).first()
+        val finalUrl = route.resolve(url)
         val payload = (body ?: JSONObject()).toString()
         val request = try {
             val builder = Request.Builder()
-                .url(url)
+                .url(finalUrl)
                 .header("User-Agent", UA)
                 .header("Accept", "application/vnd.github+json")
                 .header("X-GitHub-Api-Version", "2022-11-28")
                 .method(method, payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            val token = (tokenOverride ?: SettingsStore.githubToken).trim()
             if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
             builder.build()
         } catch (e: IllegalArgumentException) {
-            throw ApiException(0, "请求地址无效：${e.message ?: url}")
+            throw ApiException(0, "请求地址无效：${e.message ?: finalUrl}")
         }
         return try {
             client.newCall(request).execute()
