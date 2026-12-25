@@ -1,5 +1,7 @@
 # GitHub 应用商店（星榜）
 
+![星榜 · GitHub 应用商店 宣传海报](./docs/poster.png)
+
 一个应用商店式的 Android GitHub 客户端：首页是热门项目排行榜，按分类浏览，打开项目直接看 README，并在应用内选择 Release 文件下载。
 
 > 本项目是非官方客户端，与 GitHub, Inc. 无任何关联。
