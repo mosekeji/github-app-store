@@ -612,7 +612,7 @@ fun SettingsScreen() {
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    "0.6.0 · MVP",
+                    "0.7.0 · MVP",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

@@ -38,6 +38,9 @@ fun ReadmeWebView(
     val html = remember(doc, owner, repo, branch, dark, reloadKey) {
         buildReadmeHtml(context, doc, owner, repo, branch, dark)
     }
+    // SwipeRefreshLayout 内部会自带下拉指示器等子 View，不能用 getChildAt(0) 找 WebView；
+    // 这里在 factory 里保存 WebView 引用，update 直接使用。
+    val webRef = remember { arrayOfNulls<WebView>(1) }
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -49,6 +52,7 @@ fun ReadmeWebView(
                 settings.loadsImagesAutomatically = true
                 settings.blockNetworkLoads = false
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                setBackgroundColor(if (dark) 0xFF111A2B.toInt() else 0xFFFFFFFF.toInt())
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val uri = request?.url ?: return false
@@ -66,7 +70,9 @@ fun ReadmeWebView(
                     }
                 }
             }
+            webRef[0] = webView
             SwipeRefreshLayout(ctx).apply {
+                setBackgroundColor(if (dark) 0xFF111A2B.toInt() else 0xFFFFFFFF.toInt())
                 addView(webView, ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -76,12 +82,22 @@ fun ReadmeWebView(
         },
         update = { swipe ->
             swipe.isRefreshing = refreshing
-            val webView = swipe.getChildAt(0) as? WebView ?: return@AndroidView
+            val webView = webRef[0] ?: return@AndroidView
             webView.setBackgroundColor(if (dark) 0xFF111A2B.toInt() else 0xFFFFFFFF.toInt())
             if (webView.tag != html) {
                 webView.tag = html
                 val base = "https://raw.githubusercontent.com/$owner/$repo/${branch.ifBlank { "main" }}/"
                 webView.loadDataWithBaseURL(base, html, "text/html", "UTF-8", null)
+            }
+        },
+        onRelease = { swipe ->
+            // Compose 移除该节点时释放 WebView，避免内存泄漏
+            val webView = webRef[0]
+            webRef[0] = null
+            try {
+                swipe.removeView(webView)
+                webView?.destroy()
+            } catch (_: Exception) {
             }
         }
     )
@@ -151,11 +167,15 @@ private fun buildReadmeHtml(
             var raw = marked.parse(md, { gfm: true, breaks: false });
             el.innerHTML = DOMPurify.sanitize(raw, { ADD_ATTR: ['target'] });
           } catch (e) {
+            // 极旧 WebView 不支持脚本语法时兜底：显示原文，保证可读
             el.innerHTML = '';
             var p = document.createElement('p');
             p.className = 'note';
-            p.textContent = 'README 渲染失败，可用右上角按钮在浏览器中打开。';
+            p.textContent = 'README 排版渲染失败，以下显示原文，也可用右上角按钮在浏览器中打开。';
             el.appendChild(p);
+            var pre = document.createElement('pre');
+            pre.textContent = md;
+            el.appendChild(pre);
           }
           var base = 'https://github.com/' + $ownerJs + '/' + $repoJs + '/blob/' + $branchJs + '/';
           el.querySelectorAll('a[href]').forEach(function (a) {

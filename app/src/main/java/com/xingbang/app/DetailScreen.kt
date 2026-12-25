@@ -100,7 +100,10 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
         readmeLoading = true
         readmeError = null
         try {
-            val doc = withContext(Dispatchers.IO) { GithubApi.getReadme(repo.owner, repo.name) }
+            val doc = withContext(Dispatchers.IO) {
+                // 首次进入用 5 分钟内存缓存（列表已预热过的仓库秒开）；手动重试/下拉刷新强制重取
+                GithubApi.getReadme(repo.owner, repo.name, force = readmeTick > 0)
+            }
             readme = doc
             if (doc == null) readmeError = "该仓库没有 README，仍可下载 Release 文件。"
         } catch (e: Exception) {

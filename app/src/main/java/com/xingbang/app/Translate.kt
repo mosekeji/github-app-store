@@ -2,6 +2,8 @@ package com.xingbang.app
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -16,6 +18,7 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 项目汉化：语言检测 + README 结构化翻译 + 描述短文本翻译。
@@ -364,8 +367,8 @@ object MarkdownTranslator {
 
     /** 单次翻译的最大正文字符数，超出部分保持原文。 */
     private const val MAX_TRANSLATE_CHARS = 18000
-    private const val BATCH_CHARS = 1100
-    private const val BATCH_ITEMS = 24
+    private const val BATCH_CHARS = 1300
+    private const val BATCH_ITEMS = 28
 
     private val FENCE = Regex("^\\s{0,3}(`{3,}|~{3,})(.*)$")
     private val HR = Regex("^([-*_])(\\s*\\1){2,}\\s*$")
@@ -463,7 +466,8 @@ object MarkdownTranslator {
 
         val results = arrayOfNulls<String>(items.size)
         val total = items.sumOf { it.length }.coerceAtLeast(1)
-        var done = 0
+        // 先按字数/条数切批，再并行翻译（Translator 内部有并发闸门），长 README 不再逐个批次串行等待。
+        val batches = ArrayList<List<Int>>()
         var cursor = 0
         while (cursor < items.size) {
             val idxs = ArrayList<Int>()
@@ -475,11 +479,19 @@ object MarkdownTranslator {
                 size += len
                 cursor++
             }
-            val texts = idxs.map { items[it] }
-            val out = Translator.translateBatch(texts)
-            for ((k, idx) in idxs.withIndex()) results[idx] = out.getOrNull(k)
-            done += size
-            onProgress(done.coerceAtMost(total), total)
+            batches.add(idxs)
+        }
+        val done = AtomicInteger(0)
+        coroutineScope {
+            for (idxs in batches) {
+                launch {
+                    val texts = idxs.map { items[it] }
+                    val out = Translator.translateBatch(texts)
+                    for ((k, idx) in idxs.withIndex()) results[idx] = out.getOrNull(k)
+                    val d = done.addAndGet(idxs.sumOf { items[it].length })
+                    onProgress(d.coerceAtMost(total), total)
+                }
+            }
         }
 
         val sb = StringBuilder()

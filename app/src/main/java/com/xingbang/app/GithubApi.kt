@@ -104,38 +104,67 @@ object GithubApi {
             path.startsWith("/installation") || path.startsWith("/gists")
     }
 
+    /** 运行期线路健康记忆：true=本次运行成功过，false=失败过；没有记录表示未知。 */
+    private val routeHealth = ConcurrentHashMap<String, Boolean>()
+
+    private fun routeKey(r: Route): String =
+        (if (r.prefix) "p:" else "d:") + r.base + (if (r.sendToken) "+t" else "-a")
+
     /**
-     * 候选线路顺序：
+     * 候选线路：
      * 1. 自定义 API 地址（用户自己填的，可信，可携带 Token）
      * 2. 直连 api.github.com（配合优选 IP 的 OkHttp Dns，可携带 Token）
      * 3. 未登录或公开只读接口：匿名公共 API 反代（不携带 Token）
      * 4. 开关「Token 经加速线路」开启且带 Token 时：追加可携带 Token 的公共反代
      *
-     * 关键点：填写 Token 后，公开只读请求仍保留匿名反代兜底，不会因为直连失败而整个 App 断网；
-     * 但只有用户明确开启开关后，Token 才会交给公共反代。
+     * 顺序不再固定为「直连优先」：启动探测发现直连不可用时匿名反代排前面；
+     * 再叠加运行期成功/失败记忆（失败过的排最后、成功过的排最前），
+     * 避免每次请求都先在不通的直连上等到超时，详情页因此变快。
      */
     private fun routesFor(canonical: String, hasToken: Boolean, write: Boolean): List<Route> {
-        val out = ArrayList<Route>()
-        val custom = customBase()
-        if (custom.isNotEmpty() && custom.startsWith("https://")) {
-            out.add(Route("自定义 API", custom, false, sendToken = true))
+        val custom = ArrayList<Route>()
+        val others = ArrayList<Route>()
+        val customBase = customBase()
+        val isCustom = customBase.isNotEmpty() && customBase.startsWith("https://")
+        if (isCustom) {
+            custom.add(Route("自定义 API", customBase, false, sendToken = true))
         }
-        out.add(Route("直连", CANONICAL, false, sendToken = true))
+        val direct = Route("直连", CANONICAL, false, sendToken = true)
         val mirrors = runCatching { NetworkConfig.apiMirrorOrder() }.getOrDefault(emptyList())
             .filter { it.startsWith("https://") && it.length <= 200 }
-        if (!write && !isPrivateApi(canonical)) {
-            mirrors.forEach { prefix ->
-                out.add(Route(prefix.toHttpUrlOrNull()?.host ?: prefix, prefix, true, sendToken = false))
+        val anonMirrors = if (!write && !isPrivateApi(canonical)) {
+            mirrors.map { prefix ->
+                Route(prefix.toHttpUrlOrNull()?.host ?: prefix, prefix, true, sendToken = false)
             }
-        }
-        if (hasToken && SettingsStore.tokenViaMirror) {
-            mirrors.forEach { prefix ->
-                out.add(Route("${prefix.toHttpUrlOrNull()?.host ?: prefix}（令牌）", prefix, true, sendToken = true))
+        } else emptyList()
+        val tokenMirrors = if (hasToken && SettingsStore.tokenViaMirror) {
+            mirrors.map { prefix ->
+                Route("${prefix.toHttpUrlOrNull()?.host ?: prefix}（令牌）", prefix, true, sendToken = true)
             }
+        } else emptyList()
+
+        // 启动探测（或上次探测缓存）认为直连不可用时，匿名反代优先；否则直连优先。
+        val directUsable = runCatching { NetworkConfig.apiLatencyMs >= 0 }.getOrDefault(true)
+        if (directUsable || anonMirrors.isEmpty()) {
+            others.add(direct)
+            others.addAll(anonMirrors)
+        } else {
+            others.addAll(anonMirrors)
+            others.add(direct)
         }
-        return out.distinctBy {
-            (if (it.prefix) "p:" else "d:") + it.base + (if (it.sendToken) "+t" else "-a")
-        }
+        others.addAll(tokenMirrors)
+
+        return (custom + others)
+            .sortedWith(
+                compareBy<Route> {
+                    when (routeHealth[routeKey(it)]) {
+                        true -> 0
+                        null -> 1
+                        else -> 2
+                    }
+                }.thenBy { if (isCustom && it.base == customBase) 0 else 1 }
+            )
+            .distinctBy { routeKey(it) }
     }
 
     /** 403 限流 / 429 / 5xx 时换下一条线路再试（仅只读请求会多线路）。 */
@@ -181,14 +210,17 @@ object GithubApi {
             val response = try {
                 client.newCall(request).execute()
             } catch (e: IOException) {
+                routeHealth[routeKey(route)] = false
                 if (firstError == null) firstError = e
                 continue
             }
             if (index < routes.lastIndex && shouldFailover(response.code)) {
+                routeHealth[routeKey(route)] = false
                 lastResponse?.close()
                 lastResponse = response
                 continue
             }
+            routeHealth[routeKey(route)] = true
             lastResponse?.close()
             return response
         }
@@ -229,8 +261,11 @@ object GithubApi {
                 throw ApiException(0, "请求地址无效：${e.message ?: finalUrl}")
             }
             try {
-                return client.newCall(request).execute()
+                val response = client.newCall(request).execute()
+                routeHealth[routeKey(route)] = true
+                return response
             } catch (e: IOException) {
+                routeHealth[routeKey(route)] = false
                 if (firstError == null) firstError = e
                 if (index < routes.lastIndex && isConnectFailure(e)) continue
                 break
@@ -393,7 +428,11 @@ object GithubApi {
         }
     }
 
-    fun getReadme(owner: String, name: String): ReadmeDoc? {
+    fun getReadme(owner: String, name: String, force: Boolean = false): ReadmeDoc? {
+        return cached("readme:$owner/$name", force) { fetchReadme(owner, name) }
+    }
+
+    private fun fetchReadme(owner: String, name: String): ReadmeDoc? {
         val url = apiUrl("/repos/$owner/$name/readme")
         execute(url).use { response ->
             if (response.code == 404) return null
