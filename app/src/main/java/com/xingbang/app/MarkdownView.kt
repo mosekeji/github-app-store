@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.text.TextUtils
+import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -12,9 +13,11 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import org.json.JSONObject
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -24,17 +27,21 @@ fun ReadmeWebView(
     owner: String,
     repo: String,
     branch: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    refreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
+    reloadKey: Int = 0
 ) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
-    val html = remember(doc, owner, repo, branch, dark) {
+    val onRefreshState = rememberUpdatedState(onRefresh)
+    val html = remember(doc, owner, repo, branch, dark, reloadKey) {
         buildReadmeHtml(context, doc, owner, repo, branch, dark)
     }
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
-            WebView(ctx).apply {
+            val webView = WebView(ctx).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = false
                 settings.allowFileAccess = false
@@ -59,8 +66,17 @@ fun ReadmeWebView(
                     }
                 }
             }
+            SwipeRefreshLayout(ctx).apply {
+                addView(webView, ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                ))
+                setOnRefreshListener { onRefreshState.value() }
+            }
         },
-        update = { webView ->
+        update = { swipe ->
+            swipe.isRefreshing = refreshing
+            val webView = swipe.getChildAt(0) as? WebView ?: return@AndroidView
             webView.setBackgroundColor(if (dark) 0xFF111A2B.toInt() else 0xFFFFFFFF.toInt())
             if (webView.tag != html) {
                 webView.tag = html

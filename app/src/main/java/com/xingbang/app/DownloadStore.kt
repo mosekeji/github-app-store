@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit
 object DownloadStore {
     private const val PREFS = "xingbang_downloads"
     private const val KEY_TASKS = "tasks"
+    private const val MAX_CANDIDATES = 8
 
     private lateinit var prefs: android.content.SharedPreferences
     private var initialized = false
@@ -38,6 +39,9 @@ object DownloadStore {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                val url = o.optString("url")
+                val candidates = decodeCandidates(o.optJSONArray("candidates"))
+                    .ifEmpty { listOf(url) }
                 tasks.add(
                     DownloadTask(
                         id = o.optLong("id"),
@@ -46,9 +50,11 @@ object DownloadStore {
                         tag = o.optString("tag"),
                         fileName = o.optString("fileName"),
                         size = o.optLong("size"),
-                        url = o.optString("url"),
+                        url = url,
                         relPath = o.optString("relPath"),
-                        createdAt = o.optLong("createdAt")
+                        createdAt = o.optLong("createdAt"),
+                        candidates = candidates,
+                        attempt = o.optInt("attempt", 0).coerceIn(0, candidates.lastIndex.coerceAtLeast(0))
                     )
                 )
             }
@@ -57,9 +63,21 @@ object DownloadStore {
         }
     }
 
+    private fun decodeCandidates(arr: JSONArray?): List<String> {
+        if (arr == null) return emptyList()
+        val list = ArrayList<String>()
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i)
+            if (s.isNotBlank()) list.add(s)
+        }
+        return list
+    }
+
     private fun persist() {
         val arr = JSONArray()
         tasks.forEach { t ->
+            val cand = JSONArray()
+            t.candidates.forEach { cand.put(it) }
             arr.put(
                 JSONObject()
                     .put("id", t.id)
@@ -71,6 +89,8 @@ object DownloadStore {
                     .put("url", t.url)
                     .put("relPath", t.relPath)
                     .put("createdAt", t.createdAt)
+                    .put("candidates", cand)
+                    .put("attempt", t.attempt)
             )
         }
         prefs.edit().putString(KEY_TASKS, arr.toString()).apply()
@@ -86,13 +106,43 @@ object DownloadStore {
         }
     }
 
+    /**
+     * 下载候选线路顺序：
+     * 用户自定义加速地址（若有）→ 自动更新的镜像（按测速延迟排序）→ GitHub 直连（永远保底）。
+     */
+    fun candidateUrls(original: String): List<String> {
+        val out = ArrayList<String>()
+        val custom = SettingsStore.downloadAccel.trim()
+        if (custom.isNotEmpty()) out.add(buildAccelUrl(original, custom))
+        if (SettingsStore.mirrorsEnabled) {
+            NetworkConfig.downloadMirrors().forEach { prefix ->
+                if (prefix.isNotBlank() && prefix.trim() != custom) out.add(buildAccelUrl(original, prefix))
+            }
+        }
+        out.add(original)
+        return out.distinct().take(MAX_CANDIDATES)
+    }
+
     private fun sanitizeSegment(value: String): String =
         value.replace(Regex("[\\\\/:*?\"<>|]"), "_").replace("..", "_").trim().ifBlank { "file" }
 
+    @Synchronized
     fun enqueue(context: Context, pending: PendingDownload): Long? {
-        val accel = SettingsStore.downloadAccel.trim()
-        val targetUrl = buildAccelUrl(pending.url, accel)
-        val uri = targetUrl.toHttpUrlOrNull()?.toString()?.let(Uri::parse) ?: return null
+        return start(context, pending, candidateUrls(pending.url), 0, 0)
+    }
+
+    /** 用指定候选线路的第 attempt 条创建系统下载任务。 */
+    @Synchronized
+    private fun start(
+        context: Context,
+        pending: PendingDownload,
+        candidates: List<String>,
+        attempt: Int,
+        insertAt: Int
+    ): Long? {
+        if (candidates.isEmpty()) return null
+        val idx = attempt.coerceIn(0, candidates.lastIndex)
+        val uri = candidates[idx].toHttpUrlOrNull()?.toString()?.let(Uri::parse) ?: return null
         val safeOwner = sanitizeSegment(pending.owner)
         val safeRepo = sanitizeSegment(pending.repo)
         val safeTag = sanitizeSegment(pending.tag)
@@ -114,25 +164,81 @@ object DownloadStore {
         } catch (_: Exception) {
             return null
         }
-        tasks.add(
-            0,
-            DownloadTask(
-                id = id,
-                owner = pending.owner,
-                repo = pending.repo,
-                tag = pending.tag,
-                fileName = pending.fileName,
-                size = pending.size,
-                url = pending.url,
-                relPath = subPath,
-                createdAt = System.currentTimeMillis()
-            )
+        val task = DownloadTask(
+            id = id,
+            owner = pending.owner,
+            repo = pending.repo,
+            tag = pending.tag,
+            fileName = pending.fileName,
+            size = pending.size,
+            url = pending.url,
+            relPath = subPath,
+            createdAt = System.currentTimeMillis(),
+            candidates = candidates,
+            attempt = idx
         )
+        if (insertAt in 0..tasks.size) tasks.add(insertAt, task) else tasks.add(0, task)
         persist()
         return id
     }
 
+    /**
+     * 当前线路失败时自动切到下一条候选（换线路后从头下载）。
+     * 返回 true 表示已用新线路重新入队。
+     */
+    @Synchronized
+    fun failover(context: Context, task: DownloadTask): Boolean {
+        val index = tasks.indexOfFirst { it.id == task.id }
+        if (index < 0) return false
+        var next = task.attempt + 1
+        if (next >= task.candidates.size) return false
+        try {
+            context.getSystemService(DownloadManager::class.java)?.remove(task.id)
+        } catch (_: Exception) {
+        }
+        tasks.removeAt(index)
+        persist()
+        val pending = PendingDownload(task.owner, task.repo, task.tag, task.fileName, task.size, task.url)
+        while (next < task.candidates.size) {
+            val newId = start(context, pending, task.candidates, next, insertAt = index.coerceAtMost(tasks.size))
+            if (newId != null) return true
+            next++
+        }
+        return false
+    }
+
+    /** 用户点「重试」：重新生成候选列表，从第一条开始。 */
+    @Synchronized
+    fun retry(context: Context, task: DownloadTask): Long? {
+        val index = tasks.indexOfFirst { it.id == task.id }.takeIf { it >= 0 } ?: 0
+        try {
+            context.getSystemService(DownloadManager::class.java)?.remove(task.id)
+        } catch (_: Exception) {
+        }
+        tasks.removeAll { it.id == task.id }
+        persist()
+        val pending = PendingDownload(task.owner, task.repo, task.tag, task.fileName, task.size, task.url)
+        return start(context, pending, candidateUrls(task.url), 0, insertAt = index.coerceAtMost(tasks.size))
+    }
+
+    /** 扫描所有失败的下载任务，还有剩余候选线路的自动切换重试。返回切换数量。 */
+    @Synchronized
+    fun failoverFailed(context: Context): Int {
+        val snapshot = tasks.toList()
+        if (snapshot.isEmpty()) return 0
+        val statuses = queryStatuses(context, snapshot.map { it.id })
+        var count = 0
+        for (t in snapshot) {
+            val st = statuses[t.id] ?: continue
+            if (st.state == DownloadManager.STATUS_FAILED && t.attempt + 1 < t.candidates.size) {
+                if (failover(context, t)) count++
+            }
+        }
+        return count
+    }
+
     /** 取消 / 删除失败任务：同时让系统下载管理器删除对应记录与临时文件。 */
+    @Synchronized
     fun remove(context: Context, id: Long) {
         try {
             context.getSystemService(DownloadManager::class.java)?.remove(id)
@@ -143,6 +249,7 @@ object DownloadStore {
     }
 
     /** 只移除已完成任务的记录，保留 Download/星榜 里已经下载好的文件。 */
+    @Synchronized
     fun removeRecord(id: Long) {
         tasks.removeAll { it.id == id }
         persist()
@@ -230,8 +337,19 @@ data class DownloadTask(
     val size: Long,
     val url: String,
     val relPath: String,
-    val createdAt: Long
-)
+    val createdAt: Long,
+    val candidates: List<String> = emptyList(),
+    val attempt: Int = 0
+) {
+    /** 当前使用的线路主机名，如 gh-proxy.com 或 raw.githubusercontent.com（直连）。 */
+    val lineHost: String
+        get() = candidates.getOrNull(attempt)?.toHttpUrlOrNull()?.host
+            ?: url.toHttpUrlOrNull()?.host
+            ?: "直连"
+
+    val lineLabel: String
+        get() = if (candidates.size > 1) "线路 ${attempt + 1}/${candidates.size} · $lineHost" else "直连 · $lineHost"
+}
 
 data class DownloadStatus(
     val state: Int,
@@ -257,7 +375,7 @@ object AccelTester {
             val request = Request.Builder()
                 .url(target)
                 .header("Range", "bytes=0-65535")
-                .header("User-Agent", "Xingbang/0.1 (Android)")
+                .header("User-Agent", "Xingbang/0.3 (Android)")
                 .build()
             val start = System.nanoTime()
             client.newCall(request).execute().use { response ->

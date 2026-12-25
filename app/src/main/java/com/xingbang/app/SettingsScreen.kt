@@ -9,17 +9,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,16 +32,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun SettingsScreen() {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var apiBase by remember { mutableStateOf(SettingsStore.apiBase) }
     var token by remember { mutableStateOf(SettingsStore.githubToken) }
     var accel by remember { mutableStateOf(SettingsStore.downloadAccel) }
@@ -111,6 +120,130 @@ fun SettingsScreen() {
             modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp)
         )
 
+        SectionLabel("自动加速线路")
+        SettingsCard {
+            val updating = NetworkConfig.updating
+            val okCount = NetworkConfig.okCount()
+            val totalCount = NetworkConfig.mirrors.size
+            val timeText = if (NetworkConfig.lastUpdatedAt > 0) {
+                SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(NetworkConfig.lastUpdatedAt))
+            } else null
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "每次启动自动更新",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        when {
+                            updating -> "正在拉取配置并测速…"
+                            timeText != null -> "$okCount/$totalCount 条可用 · $timeText 更新 · 来源 ${NetworkConfig.source}"
+                            else -> "尚未更新，当前使用内置线路"
+                        },
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (updating) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    TextButton(
+                        onClick = { scope.launch { NetworkConfig.refresh(context, manual = true) } },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("立即更新", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            val err = NetworkConfig.lastError
+            if (err != null) {
+                Text(
+                    err,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+            val ranked = NetworkConfig.ranked
+            if (ranked.isEmpty()) {
+                Text(
+                    "尚未测速。点击「立即更新」获取当前可用线路。",
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                ranked
+                    .sortedWith(compareBy({ !it.ok }, { if (it.ok) it.latencyMs else Long.MAX_VALUE }))
+                    .take(5)
+                    .forEach { probe ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = probe.prefix.toHttpUrlOrNull()?.host ?: probe.prefix,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (probe.ok) "${probe.latencyMs} ms" else "不可用",
+                                fontSize = 11.5.sp,
+                                color = if (probe.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "GitHub API 直连",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = if (NetworkConfig.apiLatencyMs >= 0) "${NetworkConfig.apiLatencyMs} ms" else "不可用",
+                    fontSize = 11.5.sp,
+                    color = if (NetworkConfig.apiLatencyMs >= 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "自动选择加速线路",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        "按测速结果选最快，失败自动切下一条",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = SettingsStore.mirrorsEnabled,
+                    onCheckedChange = { SettingsStore.updateMirrorsEnabled(it) }
+                )
+            }
+        }
+        Text(
+            "启动时并发拉取 network-config.json（码云 / GitHub / jsDelivr 任一可用即可）并逐个测速，远程配置可随时热更新、不用发版；测速结果缓存在本机，断网时沿用上次结果。",
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp)
+        )
+
         SectionLabel("下载加速")
         SettingsCard {
             OutlinedTextField(
@@ -162,7 +295,7 @@ fun SettingsScreen() {
             }
         }
         Text(
-            "示例：前缀模式 https://gh-proxy.org/ ，或模板 https://example.com/?url={url}。加速站能看到下载链接与 IP，请只下载公开资源。",
+            "示例：前缀模式 https://gh-proxy.org/ ，或模板 https://example.com/?url={url}。自定义地址优先于自动线路，失败后仍会自动回退；加速站能看到下载链接与 IP，请只下载公开资源。",
             fontSize = 11.sp,
             lineHeight = 16.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -233,7 +366,7 @@ fun SettingsScreen() {
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    "0.2.0 · MVP",
+                    "0.3.0 · MVP",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

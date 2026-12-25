@@ -12,6 +12,7 @@ object SettingsStore {
     private const val KEY_TOKEN = "github_token"
     private const val KEY_ACCEL = "download_accel"
     private const val KEY_WIFI_ONLY = "wifi_only"
+    private const val KEY_MIRRORS_ENABLED = "mirrors_enabled"
 
     private lateinit var prefs: SharedPreferences
     private var initialized = false
@@ -24,6 +25,8 @@ object SettingsStore {
         private set
     var wifiOnly by mutableStateOf(false)
         private set
+    var mirrorsEnabled by mutableStateOf(true)
+        private set
 
     fun init(context: Context) {
         if (initialized) return
@@ -32,6 +35,7 @@ object SettingsStore {
         githubToken = prefs.getString(KEY_TOKEN, "") ?: ""
         downloadAccel = prefs.getString(KEY_ACCEL, "") ?: ""
         wifiOnly = prefs.getBoolean(KEY_WIFI_ONLY, false)
+        mirrorsEnabled = prefs.getBoolean(KEY_MIRRORS_ENABLED, true)
         initialized = true
     }
 
@@ -53,6 +57,12 @@ object SettingsStore {
     fun updateWifiOnly(value: Boolean) {
         wifiOnly = value
         prefs.edit().putBoolean(KEY_WIFI_ONLY, value).apply()
+    }
+
+    /** 是否使用自动更新的公共加速线路（自定义地址优先级更高，直连永远保底）。 */
+    fun updateMirrorsEnabled(value: Boolean) {
+        mirrorsEnabled = value
+        prefs.edit().putBoolean(KEY_MIRRORS_ENABLED, value).apply()
     }
 
     val normalizedApiBase: String

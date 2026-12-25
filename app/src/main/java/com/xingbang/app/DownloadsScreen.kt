@@ -52,11 +52,25 @@ fun DownloadsScreen() {
 
     LaunchedEffect(tasks.map { it.id }) {
         while (isActive) {
-            val ids = tasks.map { it.id }
-            statuses = if (ids.isEmpty()) {
+            val snapshot = tasks.toList()
+            val ids = snapshot.map { it.id }
+            val now = if (ids.isEmpty()) {
                 emptyMap()
             } else {
                 withContext(Dispatchers.IO) { DownloadStore.queryStatuses(context, ids) }
+            }
+            statuses = now
+            // 当前线路失败且还有备用线路：自动切到下一条重新入队
+            var switched = false
+            for (t in snapshot) {
+                val st = now[t.id]
+                if (st != null && st.state == DownloadManager.STATUS_FAILED && t.attempt + 1 < t.candidates.size) {
+                    if (DownloadStore.failover(context, t)) switched = true
+                }
+            }
+            if (switched) {
+                delay(250)
+                continue
             }
             delay(600)
         }
@@ -148,14 +162,11 @@ fun DownloadsScreen() {
                             }
                         },
                         onRetry = {
-                            DownloadStore.remove(context, task.id)
-                            val id = DownloadStore.enqueue(
-                                context,
-                                PendingDownload(task.owner, task.repo, task.tag, task.fileName, task.size, task.url)
-                            )
+                            val id = DownloadStore.retry(context, task)
                             if (id == null) {
                                 Toast.makeText(context, "无法重试：请检查下载加速地址或存储空间", Toast.LENGTH_LONG).show()
                             }
+                            statuses = statuses - task.id
                         },
                         onRemove = {
                             DownloadStore.remove(context, task.id)
@@ -222,6 +233,13 @@ private fun DownloadCard(
                         text = "${task.owner}/${task.repo} · ${task.tag}",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = task.lineLabel,
+                        fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

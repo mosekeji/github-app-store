@@ -219,11 +219,11 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
         ) {
             val doc = readme
             when {
-                readmeLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                readmeLoading && doc == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                 }
 
-                readmeError != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                readmeError != null && doc == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     MessageState(
                         emoji = "📄",
                         title = "README 未加载",
@@ -242,7 +242,10 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
                     owner = repo.owner,
                     repo = repo.name,
                     branch = repo.defaultBranch,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    refreshing = readmeLoading,
+                    onRefresh = { readmeTick++ },
+                    reloadKey = readmeTick
                 )
             }
         }

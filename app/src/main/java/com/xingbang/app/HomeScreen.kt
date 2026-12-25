@@ -28,12 +28,14 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     categorySlug: String,
@@ -69,6 +72,7 @@ fun HomeScreen(
     var submitted by rememberSaveable { mutableStateOf("") }
     var repos by remember { mutableStateOf<List<Repo>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var reloadTick by remember { mutableIntStateOf(0) }
     val searching = submitted.isNotBlank()
@@ -88,6 +92,7 @@ fun HomeScreen(
             error = e.message ?: "加载失败，请稍后重试"
         } finally {
             loading = false
+            refreshing = false
         }
     }
 
@@ -121,6 +126,7 @@ fun HomeScreen(
                 Text("发现 GitHub 热门项目", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton(onClick = {
+                refreshing = true
                 GithubApi.clearCache()
                 reloadTick++
             }) {
@@ -167,13 +173,22 @@ fun HomeScreen(
             )
         )
 
-        LazyColumn(
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                refreshing = true
+                GithubApi.clearCache()
+                reloadTick++
+            },
             modifier = Modifier
                 .fillMaxSize()
-                .weight(1f),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .weight(1f)
         ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             if (!searching) {
                 item(key = "cats") {
                     CategoryRow(selected = categorySlug, onSelect = onCategoryChange)
@@ -279,6 +294,7 @@ fun HomeScreen(
                         modifier = Modifier.padding(horizontal = 16.dp),
                         onClick = { onOpenRepo(repo) }
                     )
+                }
                 }
             }
         }

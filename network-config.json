@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-25",
+  "note": "星榜 App 下载加速线路配置。prefix 为拼接前缀，也支持 {url} / {url_raw} 模板；App 启动时拉取并逐个测速，失败自动回退直连。仅允许 https:// 地址。",
+  "mirrors": [
+    "https://gh-proxy.com/",
+    "https://gh-proxy.org/",
+    "https://ghproxy.net/",
+    "https://ghfast.top/",
+    "https://gh.ddlc.top/",
+    "https://mirror.ghproxy.com/"
+  ]
+}

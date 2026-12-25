@@ -53,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,6 +78,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MeScreen(onOpenRepo: (Repo) -> Unit) {
     val context = LocalContext.current
@@ -86,6 +88,7 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
     var viewer by remember { mutableStateOf<GithubUser?>(null) }
     var repos by remember { mutableStateOf<List<Repo>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var authError by remember { mutableStateOf<String?>(null) }
     var reloadKey by remember { mutableIntStateOf(0) }
@@ -143,6 +146,7 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
             error = e.message ?: "加载失败"
         } finally {
             loading = false
+            refreshing = false
         }
     }
 
@@ -191,7 +195,7 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
                 )
             }
             if (token.isNotBlank() && authError == null) {
-                IconButton(onClick = { reloadKey++ }, enabled = !loading) {
+                IconButton(onClick = { refreshing = true; reloadKey++ }, enabled = !loading) {
                     Icon(
                         Icons.Filled.Refresh,
                         contentDescription = "刷新",
@@ -224,11 +228,20 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
                 onAction = { reloadKey++ }
             )
 
-            else -> LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            else -> PullToRefreshBox(
+                isRefreshing = refreshing,
+                onRefresh = {
+                    refreshing = true
+                    GithubApi.clearCache()
+                    reloadKey++
+                },
+                modifier = Modifier.fillMaxSize()
             ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 val user = viewer
                 if (user != null) {
                     item(key = "profile") {
@@ -326,6 +339,7 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
                             }
                         }
                     }
+                }
                 }
             }
         }

@@ -29,6 +29,7 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -46,6 +49,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         SettingsStore.init(applicationContext)
         DownloadStore.init(applicationContext)
+        NetworkConfig.init(applicationContext)
         setContent {
             XingbangTheme {
                 XingbangApp()
@@ -62,6 +66,12 @@ private fun XingbangApp() {
     var homeCategory by rememberSaveable { mutableStateOf("all") }
     var periodKey by rememberSaveable { mutableStateOf("weekly") }
     var pendingDownload by remember { mutableStateOf<PendingDownload?>(null) }
+
+    // 每次启动：拉取远程加速配置并测速选路；顺带把上次失败但还有候选线路的下载任务续上。
+    LaunchedEffect(Unit) {
+        NetworkConfig.refresh(context)
+        withContext(Dispatchers.IO) { DownloadStore.failoverFailed(context) }
+    }
 
     val storageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
