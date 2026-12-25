@@ -11,7 +11,12 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.net.ConnectException
 import java.net.InetAddress
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.util.concurrent.ConcurrentHashMap
@@ -30,7 +35,7 @@ object GithubApi {
     private val githubDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             if (hostname == "api.github.com") {
-                val ips = runCatching { NetworkConfig.apiIpOrder() }.getOrNull().orEmpty()
+                val ips = runCatching { NetworkConfig.apiIpCandidates() }.getOrNull().orEmpty()
                 if (ips.isNotEmpty()) {
                     val parsed = ips.mapNotNull { ip -> runCatching { InetAddress.getByName(ip) }.getOrNull() }
                     if (parsed.isNotEmpty()) return parsed
@@ -64,8 +69,16 @@ object GithubApi {
         return value
     }
 
-    /** 一条 API 线路：base 为自定义 API 地址或直连地址；prefix=true 时为镜像/反代前缀拼接。 */
-    private data class Route(val label: String, val base: String, val prefix: Boolean) {
+    /**
+     * 一条 API 线路：base 为自定义 API 地址或直连地址；prefix=true 时为镜像/反代前缀拼接。
+     * sendToken 表示该线路是否允许携带 Authorization（公共反代默认只能匿名请求）。
+     */
+    private data class Route(
+        val label: String,
+        val base: String,
+        val prefix: Boolean,
+        val sendToken: Boolean = true
+    ) {
         fun resolve(canonical: String): String =
             if (prefix) base + canonical else base + canonical.removePrefix(CANONICAL)
     }
@@ -93,30 +106,45 @@ object GithubApi {
 
     /**
      * 候选线路顺序：
-     * 1. 用户在设置里填写的自定义 API 地址（可信，可用于任何请求）
-     * 2. 直连 api.github.com（配合优选 IP 的 OkHttp Dns）
-     * 3. 仅「未登录 + 只读 + 公开接口」追加公共 API 反代（失败自动切换）
+     * 1. 自定义 API 地址（用户自己填的，可信，可携带 Token）
+     * 2. 直连 api.github.com（配合优选 IP 的 OkHttp Dns，可携带 Token）
+     * 3. 未登录或公开只读接口：匿名公共 API 反代（不携带 Token）
+     * 4. 开关「Token 经加速线路」开启且带 Token 时：追加可携带 Token 的公共反代
+     *
+     * 关键点：填写 Token 后，公开只读请求仍保留匿名反代兜底，不会因为直连失败而整个 App 断网；
+     * 但只有用户明确开启开关后，Token 才会交给公共反代。
      */
     private fun routesFor(canonical: String, hasToken: Boolean, write: Boolean): List<Route> {
         val out = ArrayList<Route>()
         val custom = customBase()
         if (custom.isNotEmpty() && custom.startsWith("https://")) {
-            out.add(Route("自定义 API", custom, false))
+            out.add(Route("自定义 API", custom, false, sendToken = true))
         }
-        out.add(Route("直连", CANONICAL, false))
-        if (!write && !hasToken && !isPrivateApi(canonical)) {
-            val mirrors = runCatching { NetworkConfig.apiMirrorOrder() }.getOrDefault(emptyList())
+        out.add(Route("直连", CANONICAL, false, sendToken = true))
+        val mirrors = runCatching { NetworkConfig.apiMirrorOrder() }.getOrDefault(emptyList())
+            .filter { it.startsWith("https://") && it.length <= 200 }
+        if (!write && !isPrivateApi(canonical)) {
             mirrors.forEach { prefix ->
-                if (prefix.startsWith("https://") && prefix.length <= 200) {
-                    out.add(Route(prefix.toHttpUrlOrNull()?.host ?: prefix, prefix, true))
-                }
+                out.add(Route(prefix.toHttpUrlOrNull()?.host ?: prefix, prefix, true, sendToken = false))
             }
         }
-        return out.distinctBy { (if (it.prefix) "p:" else "d:") + it.base }
+        if (hasToken && SettingsStore.tokenViaMirror) {
+            mirrors.forEach { prefix ->
+                out.add(Route("${prefix.toHttpUrlOrNull()?.host ?: prefix}（令牌）", prefix, true, sendToken = true))
+            }
+        }
+        return out.distinctBy {
+            (if (it.prefix) "p:" else "d:") + it.base + (if (it.sendToken) "+t" else "-a")
+        }
     }
 
     /** 403 限流 / 429 / 5xx 时换下一条线路再试（仅只读请求会多线路）。 */
     private fun shouldFailover(code: Int): Boolean = code == 403 || code == 429 || code >= 500
+
+    /** 连接阶段就失败的异常，请求尚未发到服务端，重试不会造成写操作重复执行。 */
+    private fun isConnectFailure(e: IOException): Boolean =
+        e is ConnectException || e is UnknownHostException || e is NoRouteToHostException || e is SSLException ||
+            (e is SocketTimeoutException && (e.message?.contains("connect", ignoreCase = true) == true))
 
     private fun newRequest(
         url: String,
@@ -144,8 +172,9 @@ object GithubApi {
         var lastResponse: Response? = null
         for ((index, route) in routes.withIndex()) {
             val finalUrl = route.resolve(url)
+            val routeToken = if (route.sendToken) tokenOverride else ""
             val request = try {
-                newRequest(finalUrl, accept, tokenOverride)
+                newRequest(finalUrl, accept, routeToken)
             } catch (e: IllegalArgumentException) {
                 throw ApiException(0, "请求地址无效：${e.message ?: finalUrl}")
             }
@@ -171,7 +200,10 @@ object GithubApi {
         throw ApiException(0, "网络连接失败：$detail$tried")
     }
 
-    /** 发送带 JSON 请求体的写操作（POST / PATCH / PUT / DELETE）；不重试，避免重复执行。 */
+    /**
+     * 发送带 JSON 请求体的写操作（POST / PATCH / PUT / DELETE）。
+     * 只在「连接尚未建立」的失败（不会已到达服务端）时换下一条线路，避免写操作重复执行。
+     */
     private fun executeJson(
         method: String,
         url: String,
@@ -179,26 +211,32 @@ object GithubApi {
         tokenOverride: String? = null
     ): Response {
         val token = (tokenOverride ?: SettingsStore.githubToken).trim()
-        val route = routesFor(url, hasToken = token.isNotEmpty(), write = true).first()
-        val finalUrl = route.resolve(url)
+        val routes = routesFor(url, hasToken = token.isNotEmpty(), write = true)
         val payload = (body ?: JSONObject()).toString()
-        val request = try {
-            val builder = Request.Builder()
-                .url(finalUrl)
-                .header("User-Agent", UA)
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .method(method, payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-            if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
-            builder.build()
-        } catch (e: IllegalArgumentException) {
-            throw ApiException(0, "请求地址无效：${e.message ?: finalUrl}")
+        var firstError: IOException? = null
+        for ((index, route) in routes.withIndex()) {
+            val finalUrl = route.resolve(url)
+            val request = try {
+                val builder = Request.Builder()
+                    .url(finalUrl)
+                    .header("User-Agent", UA)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .method(method, payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                if (route.sendToken && token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
+                builder.build()
+            } catch (e: IllegalArgumentException) {
+                throw ApiException(0, "请求地址无效：${e.message ?: finalUrl}")
+            }
+            try {
+                return client.newCall(request).execute()
+            } catch (e: IOException) {
+                if (firstError == null) firstError = e
+                if (index < routes.lastIndex && isConnectFailure(e)) continue
+                break
+            }
         }
-        return try {
-            client.newCall(request).execute()
-        } catch (e: IOException) {
-            throw ApiException(0, "网络连接失败：${e.message ?: "请检查网络"}")
-        }
+        throw ApiException(0, "网络连接失败：${firstError?.message ?: "请检查网络"}")
     }
 
     private fun errorMessage(json: String?): String {

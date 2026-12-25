@@ -19,6 +19,7 @@ object SettingsStore {
     private const val KEY_TRANSLATE_BASE = "translate_api_base"
     private const val KEY_TRANSLATE_KEY = "translate_api_key"
     private const val KEY_TRANSLATE_MODEL = "translate_model"
+    private const val KEY_TOKEN_VIA_MIRROR = "token_via_mirror"
 
     private lateinit var prefs: SharedPreferences
     private var initialized = false
@@ -49,6 +50,9 @@ object SettingsStore {
         private set
     var translateModel by mutableStateOf("Qwen/Qwen2.5-7B-Instruct")
         private set
+    /** 直连失败时是否允许带 Token 的请求经公共加速线路转发（默认关闭，开启前请了解令牌可能被线路方看到）。 */
+    var tokenViaMirror by mutableStateOf(false)
+        private set
 
     fun init(context: Context) {
         if (initialized) return
@@ -66,6 +70,7 @@ object SettingsStore {
         translateApiKey = prefs.getString(KEY_TRANSLATE_KEY, "") ?: ""
         translateModel = prefs.getString(KEY_TRANSLATE_MODEL, null)?.takeIf { it.isNotBlank() }
             ?: "Qwen/Qwen2.5-7B-Instruct"
+        tokenViaMirror = prefs.getBoolean(KEY_TOKEN_VIA_MIRROR, false)
         initialized = true
     }
 
@@ -97,6 +102,11 @@ object SettingsStore {
     fun updateTranslateModel(value: String) {
         translateModel = value
         prefs.edit().putString(KEY_TRANSLATE_MODEL, value).apply()
+    }
+
+    fun updateTokenViaMirror(value: Boolean) {
+        tokenViaMirror = value
+        prefs.edit().putBoolean(KEY_TOKEN_VIA_MIRROR, value).apply()
     }
 
     fun updateApiBase(value: String) {

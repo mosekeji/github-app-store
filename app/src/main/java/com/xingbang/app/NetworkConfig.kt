@@ -160,9 +160,19 @@ object NetworkConfig {
         return (ok + rest).distinct()
     }
 
-    /** 已测速确认可用的 api.github.com 直连 IP（延迟升序）；为空时由 OkHttp 回落系统 DNS。 */
+    /** 已测速确认可用的 api.github.com 直连 IP（延迟升序）。 */
     fun apiIpOrder(): List<String> {
         return apiIpRanked.filter { it.ok }.sortedBy { it.latencyMs }.map { it.prefix }
+    }
+
+    /**
+     * api.github.com 解析候选：测速通过的 IP 优先，其后追加全部已知候选 IP，
+     * 尽量避免系统 DNS 被污染时落到错误地址；全部失败才由 OkHttp 回落系统 DNS。
+     */
+    fun apiIpCandidates(): List<String> {
+        val ok = apiIpOrder()
+        val rest = apiIps.filter { it !in ok } + DEFAULT_API_IPS.filter { it !in ok && it !in apiIps }
+        return (ok + rest).distinct()
     }
 
     /** 按当前测速结果排序的候选镜像（测速通过的按延迟升序在前，未探测/失败的保持原顺序在后）。 */

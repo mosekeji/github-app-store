@@ -140,10 +140,10 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
                 repos = emptyList()
                 authError = e.message ?: "登录已失效，请重新登录"
             } else {
-                error = e.message ?: "加载失败"
+                error = withTokenNetworkHint(e.message)
             }
         } catch (e: Exception) {
-            error = e.message ?: "加载失败"
+            error = withTokenNetworkHint(e.message)
         } finally {
             loading = false
             refreshing = false
@@ -416,6 +416,13 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
     }
 }
 
+private fun withTokenNetworkHint(message: String?): String {
+    val base = message ?: "加载失败"
+    return if (!SettingsStore.tokenViaMirror && (base.contains("网络连接失败") || base.contains("Failed to connect") || base.contains("timeout", ignoreCase = true))) {
+        "$base\n当前网络直连 GitHub 失败。可到「设置 → 网络线路」开启「直连失败时允许经加速线路转发 Token」后重试。"
+    } else base
+}
+
 // ---------- 登录 ----------
 
 @Composable
@@ -532,7 +539,7 @@ private fun LoginView(authError: String?, onLoggedIn: () -> Unit, onLogout: () -
                                 Toast.makeText(context.applicationContext, "登录成功", Toast.LENGTH_SHORT).show()
                                 onLoggedIn()
                             } catch (e: Exception) {
-                                error = e.message ?: "验证失败"
+                                error = withTokenNetworkHint(e.message)
                             } finally {
                                 busy = false
                             }
@@ -564,7 +571,7 @@ private fun LoginView(authError: String?, onLoggedIn: () -> Unit, onLogout: () -
                     )
                 }
                 Text(
-                    "Token 只保存在本机应用私有目录，仅用于直接调用 GitHub 官方接口。",
+                    "Token 只保存在本机应用私有目录。默认仅直接发往 GitHub 官方接口；如开启「直连失败时允许经加速线路转发 Token」，网络不通时会经公共加速线路转发。",
                     fontSize = 10.5.sp,
                     lineHeight = 15.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -624,7 +631,7 @@ private fun ProfileCard(user: GithubUser, repoCount: Int?, onLogout: () -> Unit)
     ) {
         Column(Modifier.padding(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OwnerAvatar(user.login, 48.dp)
+                UserAvatar(user.avatarUrl, user.login, 48.dp)
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -706,7 +713,7 @@ private fun MyRepoCard(repo: Repo, onOpen: () -> Unit, onManage: () -> Unit) {
     ) {
         Column(Modifier.padding(horizontal = 13.dp, vertical = 12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OwnerAvatar(repo.owner, 34.dp)
+                ProjectAvatar(repo, 34.dp)
                 Spacer(Modifier.width(9.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

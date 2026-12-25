@@ -107,25 +107,7 @@ fun languageColor(language: String?): Color = when (language?.lowercase()) {
 
 @Composable
 fun OwnerAvatar(owner: String, size: Dp = 40.dp) {
-    val palette = listOf(
-        Color(0xFF0B7A3B), Color(0xFF2563EB), Color(0xFF7C3AED), Color(0xFF0BA5EC),
-        Color(0xFFD97706), Color(0xFFDB2777), Color(0xFF0F766E), Color(0xFF4F46E5)
-    )
-    val bg = palette[Math.floorMod(owner.hashCode(), palette.size)]
-    Box(
-        modifier = Modifier
-            .size(size)
-            .clip(RoundedCornerShape(size * 0.3f))
-            .background(bg),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = (owner.firstOrNull() ?: 'G').uppercaseChar().toString(),
-            color = Color.White,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = (size.value * 0.42f).sp
-        )
-    }
+    UserAvatar(avatarUrl = null, login = owner, size = size)
 }
 
 @Composable
@@ -180,7 +162,7 @@ fun RepoCard(repo: Repo, rank: Int?, modifier: Modifier = Modifier, onClick: () 
                     )
                 }
             }
-            OwnerAvatar(repo.owner, 40.dp)
+            ProjectAvatar(repo, 40.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Text(

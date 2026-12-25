@@ -120,6 +120,32 @@ fun SettingsScreen() {
                 shape = RoundedCornerShape(14.dp),
                 visualTransformation = PasswordVisualTransformation()
             )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "直连失败时允许经加速线路转发 Token",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        "默认关闭。开启后，登录与仓库管理等带 Token 的请求在直连不通时会改走公共加速线路，令牌可能被线路方看到，请自行评估风险；关闭时仅公开只读请求使用匿名线路。",
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = SettingsStore.tokenViaMirror,
+                    onCheckedChange = {
+                        SettingsStore.updateTokenViaMirror(it)
+                        GithubApi.clearCache()
+                    }
+                )
+            }
         }
         Text(
             "匿名访问 GitHub 接口限额很低（60 次/小时、搜索 10 次/分钟），经常加载失败时建议填写只读 Token。",
@@ -272,7 +298,7 @@ fun SettingsScreen() {
             }
         }
         Text(
-            "启动时并发拉取 network-config.json（码云 / GitHub / jsDelivr 任一可用即可），同时测速下载镜像、API 候选 IP 和公共 API 反代；远程配置可随时热更新、不用发版。API 请求优先用测速选出的可用 IP 直连（只在本 App 内解析，不改系统 DNS、不装证书），匿名只读请求在直连不通时自动切到公共 API 反代；带 Token 的请求只走直连或自定义 API 地址，令牌不会经过第三方反代。",
+            "启动时并发拉取 network-config.json（码云 / GitHub / jsDelivr 任一可用即可），同时测速下载镜像、API 候选 IP 和公共 API 反代；远程配置可随时热更新、不用发版。API 请求优先用测速选出的可用 IP 直连（只在本 App 内解析，不改系统 DNS、不装证书）；填写 Token 后首页、搜索、README 等公开只读请求在直连失败时仍会自动切到匿名公共反代（不携带 Token）。带 Token 的账号/管理请求默认只走直连或自定义 API 地址，仅当上方开关开启时才经公共加速线路转发。",
             fontSize = 11.sp,
             lineHeight = 16.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -586,7 +612,7 @@ fun SettingsScreen() {
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    "0.5.0 · MVP",
+                    "0.6.0 · MVP",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

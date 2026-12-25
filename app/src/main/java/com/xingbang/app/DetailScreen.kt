@@ -3,6 +3,8 @@ package com.xingbang.app
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -50,6 +52,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -83,6 +87,7 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
     var translateTruncated by remember { mutableStateOf(false) }
     var translateNotNeeded by remember { mutableStateOf(false) }
     var showOriginal by remember { mutableStateOf(false) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     var sheetVisible by remember { mutableStateOf(false) }
     var releases by remember { mutableStateOf<List<ReleaseInfo>?>(null) }
@@ -127,9 +132,16 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
         }
         translating = true
         try {
-            val res = MarkdownTranslator.translate(d.text) { done, total ->
-                progressDone = done
-                progressTotal = total
+            // 先让原文完成至少一帧渲染，再开始翻译；解析/翻译全程在后台线程，避免阻塞首屏。
+            withFrameNanos { }
+            delay(100)
+            val res = withContext(Dispatchers.Default) {
+                MarkdownTranslator.translate(d.text) { done, total ->
+                    mainHandler.post {
+                        progressDone = done
+                        progressTotal = total
+                    }
+                }
             }
             if (res != null && res.markdown != d.text) {
                 translatedText = res.markdown
@@ -199,7 +211,7 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
         ) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OwnerAvatar(repo.owner, 42.dp)
+                    ProjectAvatar(repo, 42.dp)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
@@ -683,7 +695,7 @@ private fun TranslateBar(
             Column(Modifier.weight(1f)) {
                 when {
                     translating -> Text(
-                        "正在译为中文 ${if (total > 0) done * 100 / total else 0}% · 可先看原文",
+                        "正在译为中文 ${if (total > 0) done * 100 / total else 0}% · 当前显示原文",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
