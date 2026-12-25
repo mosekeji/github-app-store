@@ -1,0 +1,556 @@
+package com.xingbang.app
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -> Unit) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var readme by remember { mutableStateOf<ReadmeDoc?>(null) }
+    var readmeLoading by remember { mutableStateOf(true) }
+    var readmeError by remember { mutableStateOf<String?>(null) }
+    var readmeTick by remember { mutableIntStateOf(0) }
+
+    var sheetVisible by remember { mutableStateOf(false) }
+    var releases by remember { mutableStateOf<List<ReleaseInfo>?>(null) }
+    var releasesLoading by remember { mutableStateOf(false) }
+    var releasesError by remember { mutableStateOf<String?>(null) }
+
+    BackHandler { onBack() }
+
+    LaunchedEffect(repo.owner, repo.name, readmeTick) {
+        readmeLoading = true
+        readmeError = null
+        try {
+            val doc = withContext(Dispatchers.IO) { GithubApi.getReadme(repo.owner, repo.name) }
+            readme = doc
+            if (doc == null) readmeError = "该仓库没有 README，仍可下载 Release 文件。"
+        } catch (e: Exception) {
+            readme = null
+            readmeError = e.message ?: "README 加载失败"
+        } finally {
+            readmeLoading = false
+        }
+    }
+
+    fun loadReleases() {
+        if (releasesLoading) return
+        releasesLoading = true
+        releasesError = null
+        scope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) {
+                    GithubApi.getReleases(repo.owner, repo.name, repo.defaultBranch)
+                }
+                releases = list
+            } catch (e: Exception) {
+                releasesError = e.message ?: "Release 加载失败"
+            } finally {
+                releasesLoading = false
+            }
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 4.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = MaterialTheme.colorScheme.onSurface)
+            }
+            Text(
+                text = repo.fullName,
+                modifier = Modifier.weight(1f),
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            IconButton(onClick = { openBrowser(context, repo.htmlUrl) }) {
+                Icon(Icons.Filled.OpenInNew, contentDescription = "在浏览器打开", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)),
+            shadowElevation = 1.dp
+        ) {
+            Column(Modifier.padding(14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OwnerAvatar(repo.owner, 42.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = repo.fullName,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = "${repo.owner} · ${repo.license ?: "未标注许可证"}",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (!repo.description.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = repo.description,
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                RepoMetaRow(repo)
+            }
+        }
+
+        Button(
+            onClick = {
+                sheetVisible = true
+                if (releases == null) loadReleases()
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .height(52.dp),
+            shape = RoundedCornerShape(16.dp)
+        ) {
+            Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("下载 Release", fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "选择版本与文件",
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f)
+            )
+        }
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 10.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)),
+            shadowElevation = 1.dp
+        ) {
+            val doc = readme
+            when {
+                readmeLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                }
+
+                readmeError != null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    MessageState(
+                        emoji = "📄",
+                        title = "README 未加载",
+                        message = readmeError,
+                        actionLabel = "重新加载",
+                        onAction = { readmeTick++ }
+                    )
+                }
+
+                doc == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    MessageState(emoji = "📄", title = "该仓库没有 README", message = "仍可点击上方按钮下载 Release 文件。")
+                }
+
+                else -> ReadmeWebView(
+                    doc = doc,
+                    owner = repo.owner,
+                    repo = repo.name,
+                    branch = repo.defaultBranch,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+    }
+
+    if (sheetVisible) {
+        ModalBottomSheet(
+            onDismissRequest = { sheetVisible = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            ReleaseSheetContent(
+                repo = repo,
+                releases = releases,
+                loading = releasesLoading,
+                error = releasesError,
+                onRetry = { loadReleases() },
+                onDownload = { pending ->
+                    sheetVisible = false
+                    onDownload(pending)
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReleaseSheetContent(
+    repo: Repo,
+    releases: List<ReleaseInfo>?,
+    loading: Boolean,
+    error: String?,
+    onRetry: () -> Unit,
+    onDownload: (PendingDownload) -> Unit
+) {
+    val list = releases ?: emptyList()
+    var selectedTag by remember(list) { mutableStateOf(list.firstOrNull()?.tag) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp)
+            .padding(bottom = 16.dp)
+    ) {
+        Text(
+            "选择下载文件",
+            fontSize = 18.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Text(
+            repo.fullName,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(12.dp))
+
+        when {
+            loading -> Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(170.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+            }
+
+            error != null -> MessageState(
+                emoji = "⚠️",
+                title = "Release 加载失败",
+                message = error,
+                actionLabel = "重试",
+                onAction = onRetry
+            )
+
+            list.isEmpty() -> MessageState(emoji = "📦", title = "没有可下载文件")
+
+            else -> {
+                val rel = list.firstOrNull { it.tag == selectedTag } ?: list.first()
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    itemsIndexed(list, key = { _, r -> r.tag }) { index, r ->
+                        val selected = r.tag == rel.tag
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
+                                )
+                                .clickable { selectedTag = r.tag }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = r.tag,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                            if (r.prerelease) {
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    "预发布",
+                                    fontSize = 9.5.sp,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else if (index == 0) {
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    "最新",
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f) else MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                if (rel.publishedAt != null) {
+                    Text(
+                        "发布于 ${formatDate(rel.publishedAt)}",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
+                val topAssetId = rel.assets
+                    .filter { it.downloadCount > 0 }
+                    .maxByOrNull { it.downloadCount }
+                    ?.id
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    contentPadding = PaddingValues(bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (rel.isBranchFallback) {
+                        item(key = "branchnote") {
+                            Text(
+                                "该仓库还没有发布 Release，以下为默认分支源码包。",
+                                fontSize = 11.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    items(rel.assets, key = { "asset-${it.id}-${it.name}" }) { asset ->
+                        AssetRow(
+                            asset = asset,
+                            recommended = topAssetId != null && asset.id == topAssetId,
+                            onClick = {
+                                onDownload(
+                                    PendingDownload(repo.owner, repo.name, rel.tag, asset.name, asset.size, asset.downloadUrl)
+                                )
+                            }
+                        )
+                    }
+                    if (rel.assets.isNotEmpty()) {
+                        item(key = "srclabel") {
+                            Text(
+                                "源码包（自动生成）",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                        }
+                    }
+                    items(rel.sourceAssets, key = { "src-${it.name}" }) { asset ->
+                        AssetRow(
+                            asset = asset,
+                            recommended = false,
+                            onClick = {
+                                onDownload(
+                                    PendingDownload(repo.owner, repo.name, rel.tag, asset.name, asset.size, asset.downloadUrl)
+                                )
+                            }
+                        )
+                    }
+                    item(key = "disclaimer") {
+                        Text(
+                            "文件来自第三方开源项目，请自行确认许可与安全性。下载后可在「下载」页查看进度。",
+                            fontSize = 10.5.sp,
+                            lineHeight = 15.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssetRow(asset: ReleaseAsset, recommended: Boolean, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(14.dp)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(onClick = onClick),
+        shape = shape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.85f))
+    ) {
+        Row(Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (asset.isSource) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = fileBadge(asset.name),
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (asset.isSource) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = asset.name,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 16.sp
+                )
+                Spacer(Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!asset.isSource && asset.size > 0) {
+                        Text(
+                            formatSize(asset.size),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    val platform = assetPlatform(asset.name)
+                    if (platform != null) {
+                        PillTag(
+                            text = platform,
+                            color = MaterialTheme.colorScheme.secondary,
+                            background = MaterialTheme.colorScheme.secondaryContainer
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    if (recommended) {
+                        PillTag(text = "最受欢迎", color = Color(0xFF92400E), background = Color(0xFFFEF3C7))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    if (!asset.isSource) {
+                        if (asset.digest != null) {
+                            Text("SHA-256", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                        } else {
+                            Text("无摘要", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                Icons.Filled.Download,
+                contentDescription = "下载",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+private fun fileBadge(name: String): String {
+    val lower = name.lowercase()
+    return when {
+        lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> "TGZ"
+        lower.endsWith(".tar.xz") -> "TXZ"
+        lower.endsWith(".tar.bz2") -> "TBZ"
+        lower.endsWith(".zip") -> "ZIP"
+        else -> lower.substringAfterLast('.', "").take(4).uppercase().ifBlank { "FILE" }
+    }
+}
+
+private fun assetPlatform(name: String): String? {
+    val n = name.lowercase()
+    return when {
+        n.endsWith(".apk") || n.endsWith(".aab") -> "Android"
+        n.endsWith(".ipa") -> "iOS"
+        n.endsWith(".exe") || n.endsWith(".msi") -> "Windows"
+        n.endsWith(".dmg") || n.endsWith(".pkg") -> "macOS"
+        n.endsWith(".deb") || n.endsWith(".rpm") || n.endsWith(".appimage") -> "Linux"
+        n.endsWith(".jar") -> "Java"
+        else -> null
+    }
+}
+
+private fun openBrowser(context: Context, url: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Exception) {
+        Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+    }
+}

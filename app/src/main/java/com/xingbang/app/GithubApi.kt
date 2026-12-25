@@ -1,0 +1,510 @@
+package com.xingbang.app
+
+import android.util.Base64
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
+
+class ApiException(val status: Int, message: String) : IOException(message)
+
+object GithubApi {
+    private const val UA = "Xingbang/0.1 (Android; https://github.com)"
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .callTimeout(50, TimeUnit.SECONDS)
+        .build()
+
+    private data class CacheEntry(val value: Any, val at: Long)
+    private val cache = ConcurrentHashMap<String, CacheEntry>()
+    private const val CACHE_TTL = 5 * 60 * 1000L
+
+    fun clearCache() {
+        cache.clear()
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> cached(key: String, force: Boolean, block: () -> T): T {
+        val hit = cache[key]
+        if (!force && hit != null && System.currentTimeMillis() - hit.at < CACHE_TTL) return hit.value as T
+        val value = block()
+        cache[key] = CacheEntry(value as Any, System.currentTimeMillis())
+        return value
+    }
+
+    private fun apiUrl(path: String, vararg query: Pair<String, String>): String {
+        val base = SettingsStore.normalizedApiBase
+        val builder = (base + path).toHttpUrlOrNull()?.newBuilder()
+            ?: throw ApiException(0, "API 地址无效：$base。请在「设置」里填写以 https:// 开头的地址。")
+        query.forEach { (k, v) -> builder.addQueryParameter(k, v) }
+        return builder.build().toString()
+    }
+
+    private fun newRequest(
+        url: String,
+        accept: String = "application/vnd.github+json",
+        tokenOverride: String? = null
+    ): Request {
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", UA)
+            .header("Accept", accept)
+            .header("X-GitHub-Api-Version", "2022-11-28")
+        val token = (tokenOverride ?: SettingsStore.githubToken).trim()
+        if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
+        return builder.build()
+    }
+
+    private fun execute(
+        url: String,
+        accept: String = "application/vnd.github+json",
+        tokenOverride: String? = null
+    ): Response {
+        val request = try {
+            newRequest(url, accept, tokenOverride)
+        } catch (e: IllegalArgumentException) {
+            throw ApiException(0, "请求地址无效：${e.message ?: url}")
+        }
+        return try {
+            client.newCall(request).execute()
+        } catch (e: IOException) {
+            throw ApiException(0, "网络连接失败：${e.message ?: "请检查网络"}")
+        }
+    }
+
+    /** 发送带 JSON 请求体的写操作（POST / PATCH / PUT / DELETE）。 */
+    private fun executeJson(
+        method: String,
+        url: String,
+        body: JSONObject? = null,
+        tokenOverride: String? = null
+    ): Response {
+        val payload = (body ?: JSONObject()).toString()
+        val request = try {
+            val builder = Request.Builder()
+                .url(url)
+                .header("User-Agent", UA)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .method(method, payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            val token = (tokenOverride ?: SettingsStore.githubToken).trim()
+            if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
+            builder.build()
+        } catch (e: IllegalArgumentException) {
+            throw ApiException(0, "请求地址无效：${e.message ?: url}")
+        }
+        return try {
+            client.newCall(request).execute()
+        } catch (e: IOException) {
+            throw ApiException(0, "网络连接失败：${e.message ?: "请检查网络"}")
+        }
+    }
+
+    private fun errorMessage(json: String?): String {
+        if (json.isNullOrBlank()) return ""
+        return try {
+            val obj = JSONObject(json)
+            val message = obj.optString("message").takeIf { it.isNotBlank() && it != "null" } ?: ""
+            val details = ArrayList<String>()
+            val errs = obj.optJSONArray("errors")
+            if (errs != null) {
+                for (i in 0 until errs.length()) {
+                    val e = errs.optJSONObject(i) ?: continue
+                    val text = e.optString("message").ifBlank { e.optString("code") }.ifBlank { e.optString("field") }
+                    if (text.isNotBlank() && !details.contains(text)) details.add(text)
+                }
+            }
+            when {
+                message.isNotBlank() && details.isNotEmpty() -> "$message（${details.joinToString("；")}）"
+                message.isNotBlank() -> message
+                details.isNotEmpty() -> details.joinToString("；")
+                else -> ""
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private fun check(response: Response) {
+        if (response.isSuccessful) return
+        val code = response.code
+        val raw = try {
+            response.body?.string()
+        } catch (_: Exception) {
+            null
+        }
+        val upstream = errorMessage(raw)
+        val message = when {
+            code == 401 -> "GitHub 令牌无效或已过期（401），请在「我的」或「设置」中更新 Token。"
+            code == 403 || code == 429 -> when {
+                upstream.contains("rate limit", ignoreCase = true) || upstream.contains("abuse", ignoreCase = true) ||
+                    upstream.contains("secondary rate", ignoreCase = true) ->
+                    "GitHub 接口已限流：可在「设置」里填写只读 Token 提高额度，或稍后再试。"
+                upstream.contains("not accessible", ignoreCase = true) || upstream.contains("must have", ignoreCase = true) ->
+                    "令牌权限不足（403）：${upstream.ifBlank { "请为该令牌开启对应的仓库读写权限" }}"
+                else -> "GitHub 拒绝了请求（403）：${upstream.ifBlank { "请稍后重试" }}"
+            }
+            code == 404 -> "仓库或资源不存在，或当前令牌无权访问（404）"
+            code == 422 -> "请求无法处理（422）${if (upstream.isNotBlank()) "：$upstream" else ""}"
+            code >= 500 -> "GitHub 服务暂时异常（$code），请稍后重试"
+            else -> "请求失败（$code）${if (upstream.isNotBlank()) "：$upstream" else ""}"
+        }
+        throw ApiException(code, message)
+    }
+
+    private fun JSONObject.str(name: String): String? =
+        if (isNull(name)) null else optString(name).takeIf { it.isNotBlank() && it != "null" }
+
+    private fun parseRepo(json: JSONObject): Repo {
+        val ownerObj = json.optJSONObject("owner")
+        val owner = ownerObj?.optString("login") ?: ""
+        val name = json.optString("name")
+        return Repo(
+            id = json.optLong("id"),
+            owner = owner,
+            name = name,
+            fullName = json.optString("full_name").ifBlank { "$owner/$name" },
+            description = json.str("description"),
+            language = json.str("language"),
+            stars = json.optInt("stargazers_count"),
+            forks = json.optInt("forks_count"),
+            license = json.optJSONObject("license")?.str("spdx_id"),
+            defaultBranch = json.optString("default_branch").ifBlank { "main" },
+            htmlUrl = json.optString("html_url").ifBlank { "https://github.com/$owner/$name" },
+            avatarUrl = ownerObj?.str("avatar_url"),
+            pushedAt = json.str("pushed_at"),
+            createdAt = json.str("created_at"),
+            isPrivate = json.optBoolean("private", false),
+            isFork = json.optBoolean("fork", false),
+            isArchived = json.optBoolean("archived", false),
+            homepage = json.str("homepage"),
+            updatedAt = json.str("updated_at")
+        )
+    }
+
+    private fun parseRepos(arr: JSONArray?): List<Repo> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<Repo>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(parseRepo(o))
+        }
+        return out
+    }
+
+    private fun searchRepos(query: String, what: String): List<Repo> {
+        val url = apiUrl(
+            "/search/repositories",
+            "q" to query,
+            "sort" to "stars",
+            "order" to "desc",
+            "per_page" to "30",
+            "page" to "1"
+        )
+        execute(url).use { response ->
+            check(response)
+            val body = response.body?.string() ?: ""
+            val root = try {
+                JSONObject(body)
+            } catch (_: Exception) {
+                throw ApiException(response.code, "返回数据格式异常")
+            }
+            val repos = parseRepos(root.optJSONArray("items"))
+            if (repos.isEmpty() && root.optInt("total_count") == 0) {
+                // 空结果是合法响应，不做特殊处理
+            }
+            return repos
+        }
+    }
+
+    /** 冷启动榜单：按“周期内仍有推送 + 总 Star”筛选排序，不等同于 Star 净增。 */
+    fun rankRepos(categorySlug: String, period: PeriodOption, force: Boolean = false): List<Repo> {
+        val since = LocalDate.now(ZoneOffset.UTC).minusDays(period.days.toLong()).toString()
+        val category = Catalog.categoryBySlug(categorySlug)
+        val query = buildString {
+            if (category != null) append("topic:").append(category.topic).append(' ')
+            append("pushed:>=").append(since).append(' ')
+            append("stars:>=").append(period.minStars)
+        }
+        return cached("rank:$categorySlug:${period.key}", force) {
+            try {
+                searchRepos(query, "rank")
+            } catch (e: ApiException) {
+                // 分类 Topic 结果不足时回退到全局榜单，避免空列表
+                if (category != null && e.status == 422) {
+                    searchRepos("pushed:>=$since stars:>=${period.minStars}", "rank")
+                } else {
+                    throw e
+                }
+            }
+        }
+    }
+
+    fun searchRepos(keyword: String, force: Boolean = false): List<Repo> {
+        val q = keyword.trim()
+        return cached("search:$q", force) { searchRepos(q, "search") }
+    }
+
+    fun getRepo(owner: String, name: String): Repo {
+        val url = apiUrl("/repos/$owner/$name")
+        execute(url).use { response ->
+            check(response)
+            val body = response.body?.string() ?: ""
+            return parseRepo(JSONObject(body))
+        }
+    }
+
+    fun getReadme(owner: String, name: String): ReadmeDoc? {
+        val url = apiUrl("/repos/$owner/$name/readme")
+        execute(url).use { response ->
+            if (response.code == 404) return null
+            check(response)
+            val body = response.body?.string() ?: ""
+            val json = JSONObject(body)
+            val fileName = json.optString("name").ifBlank { "README.md" }
+            val content = json.optString("content")
+            val text = if (content.isNotBlank()) {
+                try {
+                    String(Base64.decode(content, Base64.DEFAULT), Charsets.UTF_8)
+                } catch (_: Exception) {
+                    ""
+                }
+            } else {
+                ""
+            }
+            val renderable = fileName.endsWith(".md", true) || fileName.endsWith(".markdown", true)
+            return ReadmeDoc(
+                text = text,
+                fileName = fileName,
+                renderable = renderable,
+                htmlUrl = json.str("html_url")
+            )
+        }
+    }
+
+    private fun parseReleases(owner: String, name: String, arr: JSONArray): List<ReleaseInfo> {
+        val out = ArrayList<ReleaseInfo>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val tag = o.optString("tag_name").ifBlank { o.optString("name") }
+            if (tag.isBlank()) continue
+            val assets = ArrayList<ReleaseAsset>()
+            val assetArr = o.optJSONArray("assets")
+            if (assetArr != null) {
+                for (j in 0 until assetArr.length()) {
+                    val a = assetArr.optJSONObject(j) ?: continue
+                    val assetName = a.optString("name")
+                    val downloadUrl = a.str("browser_download_url") ?: continue
+                    if (assetName.isBlank()) continue
+                    assets.add(
+                        ReleaseAsset(
+                            id = a.optLong("id"),
+                            name = assetName,
+                            size = a.optLong("size"),
+                            downloadUrl = downloadUrl,
+                            digest = a.str("digest"),
+                            downloadCount = a.optInt("download_count"),
+                            contentType = a.str("content_type"),
+                            isSource = false
+                        )
+                    )
+                }
+            }
+            val tagPath = tag.replace(" ", "%20")
+            val source = listOf(
+                ReleaseAsset(
+                    id = -1,
+                    name = "Source code (zip)",
+                    size = 0,
+                    downloadUrl = "https://github.com/$owner/$name/archive/refs/tags/$tagPath.zip",
+                    digest = null,
+                    downloadCount = 0,
+                    contentType = "application/zip",
+                    isSource = true
+                ),
+                ReleaseAsset(
+                    id = -2,
+                    name = "Source code (tar.gz)",
+                    size = 0,
+                    downloadUrl = "https://github.com/$owner/$name/archive/refs/tags/$tagPath.tar.gz",
+                    digest = null,
+                    downloadCount = 0,
+                    contentType = "application/gzip",
+                    isSource = true
+                )
+            )
+            out.add(
+                ReleaseInfo(
+                    tag = tag,
+                    name = o.optString("name").ifBlank { tag },
+                    publishedAt = o.str("published_at") ?: o.str("created_at"),
+                    prerelease = o.optBoolean("prerelease", false),
+                    assets = assets,
+                    sourceAssets = source
+                )
+            )
+        }
+        return out
+    }
+
+    fun getReleases(owner: String, name: String, defaultBranch: String): List<ReleaseInfo> {
+        val url = apiUrl("/repos/$owner/$name/releases", "per_page" to "10", "page" to "1")
+        execute(url).use { response ->
+            check(response)
+            val body = response.body?.string() ?: "[]"
+            val arr = JSONArray(body)
+            val releases = parseReleases(owner, name, arr)
+            if (releases.isNotEmpty()) return releases
+            // 没有任何 Release 时，退回到默认分支源码包，保证仍然有文件可下载
+            val branch = defaultBranch.ifBlank { "main" }.replace(" ", "%20")
+            val source = listOf(
+                ReleaseAsset(-1, "Source code (zip)", 0, "https://github.com/$owner/$name/archive/refs/heads/$branch.zip", null, 0, "application/zip", true),
+                ReleaseAsset(-2, "Source code (tar.gz)", 0, "https://github.com/$owner/$name/archive/refs/heads/$branch.tar.gz", null, 0, "application/gzip", true)
+            )
+            return listOf(
+                ReleaseInfo(
+                    tag = defaultBranch.ifBlank { "main" },
+                    name = "默认分支源码",
+                    publishedAt = null,
+                    prerelease = false,
+                    assets = emptyList(),
+                    sourceAssets = source,
+                    isBranchFallback = true
+                )
+            )
+        }
+    }
+
+    // ---------- 账号与仓库管理（需要 Token） ----------
+
+    /** 用给定 Token 验证身份；tokenOverride 用于登录时先验证再保存。 */
+    fun getViewer(tokenOverride: String? = null): GithubUser {
+        execute(apiUrl("/user"), tokenOverride = tokenOverride).use { response ->
+            check(response)
+            val json = JSONObject(response.body?.string() ?: "{}")
+            val login = json.optString("login")
+            return GithubUser(
+                login = login,
+                name = json.str("name"),
+                avatarUrl = json.str("avatar_url"),
+                bio = json.str("bio"),
+                htmlUrl = json.optString("html_url").ifBlank { "https://github.com/$login" },
+                publicRepos = json.optInt("public_repos"),
+                privateRepos = if (json.has("total_private_repos") && !json.isNull("total_private_repos")) json.optInt("total_private_repos") else null,
+                followers = json.optInt("followers"),
+                following = json.optInt("following")
+            )
+        }
+    }
+
+    /** 当前账号名下的仓库（含私有），按最近更新排序。 */
+    fun getMyRepos(page: Int = 1, perPage: Int = 30): List<Repo> {
+        val url = apiUrl(
+            "/user/repos",
+            "affiliation" to "owner",
+            "visibility" to "all",
+            "sort" to "updated",
+            "direction" to "desc",
+            "per_page" to perPage.toString(),
+            "page" to page.toString()
+        )
+        execute(url).use { response ->
+            check(response)
+            val body = response.body?.string() ?: "[]"
+            return parseRepos(JSONArray(body))
+        }
+    }
+
+    fun createRepo(name: String, description: String, isPrivate: Boolean, autoInit: Boolean): Repo {
+        val body = JSONObject()
+            .put("name", name)
+            .put("description", description)
+            .put("private", isPrivate)
+            .put("auto_init", autoInit)
+        executeJson("POST", apiUrl("/user/repos"), body).use { response ->
+            check(response)
+            cache.clear()
+            return parseRepo(JSONObject(response.body?.string() ?: "{}"))
+        }
+    }
+
+    /** 修改仓库元信息；newName 与当前不同时才提交改名。 */
+    fun updateRepo(
+        owner: String,
+        name: String,
+        newName: String? = null,
+        description: String? = null,
+        homepage: String? = null,
+        isPrivate: Boolean? = null,
+        archived: Boolean? = null
+    ): Repo {
+        val body = JSONObject()
+        if (newName != null && newName != name) body.put("name", newName)
+        if (description != null) body.put("description", description)
+        if (homepage != null) body.put("homepage", homepage)
+        if (isPrivate != null) body.put("private", isPrivate)
+        if (archived != null) body.put("archived", archived)
+        executeJson("PATCH", apiUrl("/repos/$owner/$name"), body).use { response ->
+            check(response)
+            cache.clear()
+            return parseRepo(JSONObject(response.body?.string() ?: "{}"))
+        }
+    }
+
+    fun deleteRepo(owner: String, name: String) {
+        executeJson("DELETE", apiUrl("/repos/$owner/$name"), null).use { response ->
+            check(response)
+            cache.clear()
+        }
+    }
+
+    fun isStarred(owner: String, name: String): Boolean {
+        execute(apiUrl("/user/starred/$owner/$name")).use { response ->
+            return when (response.code) {
+                204 -> true
+                404 -> false
+                else -> {
+                    check(response)
+                    false
+                }
+            }
+        }
+    }
+
+    fun setStarred(owner: String, name: String, starred: Boolean) {
+        executeJson(if (starred) "PUT" else "DELETE", apiUrl("/user/starred/$owner/$name"), null).use { response ->
+            check(response)
+        }
+    }
+
+    /** 创建 Release，返回使用的 tag。 */
+    fun createRelease(
+        owner: String,
+        name: String,
+        tag: String,
+        title: String,
+        notes: String,
+        prerelease: Boolean,
+        draft: Boolean
+    ) {
+        val body = JSONObject()
+            .put("tag_name", tag)
+            .put("name", title.ifBlank { tag })
+            .put("body", notes)
+            .put("prerelease", prerelease)
+            .put("draft", draft)
+        executeJson("POST", apiUrl("/repos/$owner/$name/releases"), body).use { response ->
+            check(response)
+        }
+    }
+}
