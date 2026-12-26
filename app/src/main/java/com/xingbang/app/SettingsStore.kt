@@ -20,6 +20,7 @@ object SettingsStore {
     private const val KEY_TRANSLATE_KEY = "translate_api_key"
     private const val KEY_TRANSLATE_MODEL = "translate_model"
     private const val KEY_TOKEN_VIA_MIRROR = "token_via_mirror"
+    private const val KEY_UPDATE_SOURCE = "update_source"
 
     private lateinit var prefs: SharedPreferences
     private var initialized = false
@@ -50,8 +51,11 @@ object SettingsStore {
         private set
     var translateModel by mutableStateOf("Qwen/Qwen2.5-7B-Instruct")
         private set
-    /** 直连失败时是否允许带 Token 的请求经公共加速线路转发（默认关闭，开启前请了解令牌可能被线路方看到）。 */
-    var tokenViaMirror by mutableStateOf(false)
+    /** 直连失败时是否允许带 Token 的请求经公共加速线路转发（默认开启，可在设置中关闭）。 */
+    var tokenViaMirror by mutableStateOf(true)
+        private set
+    /** 更新检查来源：gitee（默认，码云）或 github。 */
+    var updateSource by mutableStateOf("gitee")
         private set
 
     fun init(context: Context) {
@@ -70,7 +74,8 @@ object SettingsStore {
         translateApiKey = prefs.getString(KEY_TRANSLATE_KEY, "") ?: ""
         translateModel = prefs.getString(KEY_TRANSLATE_MODEL, null)?.takeIf { it.isNotBlank() }
             ?: "Qwen/Qwen2.5-7B-Instruct"
-        tokenViaMirror = prefs.getBoolean(KEY_TOKEN_VIA_MIRROR, false)
+        tokenViaMirror = prefs.getBoolean(KEY_TOKEN_VIA_MIRROR, true)
+        updateSource = prefs.getString(KEY_UPDATE_SOURCE, "gitee")?.takeIf { it == "github" || it == "gitee" } ?: "gitee"
         initialized = true
     }
 
@@ -107,6 +112,11 @@ object SettingsStore {
     fun updateTokenViaMirror(value: Boolean) {
         tokenViaMirror = value
         prefs.edit().putBoolean(KEY_TOKEN_VIA_MIRROR, value).apply()
+    }
+
+    fun updateUpdateSource(value: String) {
+        updateSource = if (value == "github") "github" else "gitee"
+        prefs.edit().putString(KEY_UPDATE_SOURCE, updateSource).apply()
     }
 
     fun updateApiBase(value: String) {

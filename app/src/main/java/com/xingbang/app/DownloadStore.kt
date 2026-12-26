@@ -128,7 +128,8 @@ object DownloadStore {
 
     @Synchronized
     fun enqueue(context: Context, pending: PendingDownload): Long? {
-        return start(context, pending, candidateUrls(pending.url), 0, 0)
+        val candidates = if (pending.directOnly) listOf(pending.url) else candidateUrls(pending.url)
+        return start(context, pending, candidates, 0, 0)
     }
 
     /** 用指定候选线路的第 attempt 条创建系统下载任务。 */

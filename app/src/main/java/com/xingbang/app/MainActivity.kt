@@ -2,7 +2,9 @@ package com.xingbang.app
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -13,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
@@ -22,12 +25,14 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,6 +43,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +79,11 @@ private fun XingbangApp() {
     LaunchedEffect(Unit) {
         NetworkConfig.refresh(context)
         withContext(Dispatchers.IO) { DownloadStore.failoverFailed(context) }
+    }
+
+    // 每次启动检查新版本，有新版本时弹窗提示。
+    LaunchedEffect(Unit) {
+        UpdateManager.check(manual = false)
     }
 
     val storageLauncher = rememberLauncherForActivityResult(
@@ -190,6 +202,64 @@ private fun XingbangApp() {
                 }
             }
         }
+    }
+
+    val pendingUpdate = UpdateManager.pendingUpdate
+    if (pendingUpdate != null) {
+        AlertDialog(
+            onDismissRequest = { UpdateManager.pendingUpdate = null },
+            title = { Text("发现新版本 ${pendingUpdate.tag}") },
+            text = {
+                Column {
+                    Text(
+                        "当前版本 v${BuildConfig.VERSION_NAME} · 来源：${pendingUpdate.sourceLabel}",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        pendingUpdate.notes.ifBlank { "修复问题并提升使用体验。" },
+                        fontSize = 12.5.sp,
+                        lineHeight = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(top = 8.dp),
+                        maxLines = 10,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val info = pendingUpdate
+                    UpdateManager.pendingUpdate = null
+                    val apkUrl = info.apkUrl
+                    if (!apkUrl.isNullOrBlank()) {
+                        startDownload(
+                            PendingDownload(
+                                owner = "mosekeji",
+                                repo = "github-app-store",
+                                tag = info.tag,
+                                fileName = info.apkName.ifBlank { "xingbang-${info.tag}.apk" },
+                                size = info.apkSize,
+                                url = apkUrl,
+                                directOnly = apkUrl.contains("gitee.com", ignoreCase = true)
+                            )
+                        )
+                        tab = 2
+                    } else {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.pageUrl)))
+                        }
+                    }
+                }) {
+                    Text(if (pendingUpdate.apkUrl.isNullOrBlank()) "打开下载页" else "立即更新")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { UpdateManager.pendingUpdate = null }) {
+                    Text("稍后")
+                }
+            }
+        )
     }
 }
 

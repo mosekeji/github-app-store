@@ -86,7 +86,9 @@ data class PendingDownload(
     val tag: String,
     val fileName: String,
     val size: Long,
-    val url: String
+    val url: String,
+    /** true 时只直连该 URL，不经公共下载镜像（例如码云 Release 附件）。 */
+    val directOnly: Boolean = false
 )
 
 object Catalog {

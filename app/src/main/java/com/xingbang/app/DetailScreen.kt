@@ -33,6 +33,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -94,7 +96,21 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
     var releasesLoading by remember { mutableStateOf(false) }
     var releasesError by remember { mutableStateOf<String?>(null) }
 
+    val loggedIn = SettingsStore.githubToken.isNotBlank()
+    var starred by remember(repo.owner, repo.name) { mutableStateOf<Boolean?>(null) }
+    var starBusy by remember { mutableStateOf(false) }
+
     BackHandler { onBack() }
+
+    // 已登录时读取当前用户是否已 Star 过该项目，避免重复打星。
+    LaunchedEffect(repo.owner, repo.name, SettingsStore.githubToken) {
+        starred = null
+        if (SettingsStore.githubToken.isNotBlank()) {
+            starred = withContext(Dispatchers.IO) {
+                runCatching { GithubApi.isStarred(repo.owner, repo.name) }.getOrNull()
+            }
+        }
+    }
 
     LaunchedEffect(repo.owner, repo.name, readmeTick) {
         readmeLoading = true
@@ -158,6 +174,33 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
             translateError = e.message ?: "翻译失败"
         } finally {
             translating = false
+        }
+    }
+
+    fun onStarClick() {
+        if (SettingsStore.githubToken.isBlank()) {
+            Toast.makeText(context, "请先登录 GitHub 账号后再打星", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (starBusy) return
+        starBusy = true
+        scope.launch {
+            try {
+                val current = starred ?: withContext(Dispatchers.IO) {
+                    GithubApi.isStarred(repo.owner, repo.name)
+                }.also { starred = it }
+                if (current) {
+                    Toast.makeText(context, "已经 Star 过这个项目了", Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                withContext(Dispatchers.IO) { GithubApi.setStarred(repo.owner, repo.name, true) }
+                starred = true
+                Toast.makeText(context, "已 Star ${repo.fullName}", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, e.message ?: "打星失败，请稍后重试", Toast.LENGTH_LONG).show()
+            } finally {
+                starBusy = false
+            }
         }
     }
 
@@ -263,7 +306,16 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                RepoMetaRow(repo)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { RepoMetaRow(repo) }
+                    Spacer(Modifier.width(8.dp))
+                    StarButton(
+                        loggedIn = loggedIn,
+                        starred = starred,
+                        busy = starBusy,
+                        onClick = { onStarClick() }
+                    )
+                }
             }
         }
 
@@ -760,6 +812,57 @@ private fun TranslateBar(
                 trackColor = MaterialTheme.colorScheme.outline
             )
         }
+    }
+}
+
+@Composable
+private fun StarButton(
+    loggedIn: Boolean,
+    starred: Boolean?,
+    busy: Boolean,
+    onClick: () -> Unit
+) {
+    val filled = loggedIn && starred == true
+    val tint = when {
+        !loggedIn -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+        filled -> Color(0xFFD97706)
+        else -> MaterialTheme.colorScheme.primary
+    }
+    val background = when {
+        !loggedIn -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)
+        filled -> Color(0xFFD97706).copy(alpha = 0.12f)
+        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(background)
+            .border(1.dp, tint.copy(alpha = if (!loggedIn) 0.25f else 0.45f), RoundedCornerShape(10.dp))
+            .clickable(enabled = !busy, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = tint
+            )
+        } else {
+            Icon(
+                imageVector = if (filled) Icons.Filled.Star else Icons.Filled.StarBorder,
+                contentDescription = if (filled) "已 Star" else "给项目打星",
+                tint = tint,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = if (filled) "已 Star" else "Star",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = tint
+        )
     }
 }
 

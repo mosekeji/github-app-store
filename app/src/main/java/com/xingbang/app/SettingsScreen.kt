@@ -130,7 +130,7 @@ fun SettingsScreen() {
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        "默认关闭。开启后，登录与仓库管理等带 Token 的请求在直连不通时会改走公共加速线路，令牌可能被线路方看到，请自行评估风险；关闭时仅公开只读请求使用匿名线路。",
+                        "默认开启。开启后，登录与仓库管理等带 Token 的请求在直连不通时会改走公共加速线路，令牌可能被线路方看到，可自行关闭；关闭时仅公开只读请求使用匿名线路。",
                         fontSize = 10.5.sp,
                         lineHeight = 14.5.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -298,7 +298,7 @@ fun SettingsScreen() {
             }
         }
         Text(
-            "启动时并发拉取 network-config.json（码云 / GitHub / jsDelivr 任一可用即可），同时测速下载镜像、API 候选 IP 和公共 API 反代；远程配置可随时热更新、不用发版。API 请求优先用测速选出的可用 IP 直连（只在本 App 内解析，不改系统 DNS、不装证书）；填写 Token 后首页、搜索、README 等公开只读请求在直连失败时仍会自动切到匿名公共反代（不携带 Token）。带 Token 的账号/管理请求默认只走直连或自定义 API 地址，仅当上方开关开启时才经公共加速线路转发。",
+            "启动时并发拉取 network-config.json（码云 / GitHub / jsDelivr 任一可用即可），同时测速下载镜像、API 候选 IP 和公共 API 反代；远程配置可随时热更新、不用发版。API 请求优先用测速选出的可用 IP 直连（只在本 App 内解析，不改系统 DNS、不装证书）；填写 Token 后首页、搜索、README 等公开只读请求在直连失败时仍会自动切到匿名公共反代（不携带 Token）。带 Token 的账号/管理请求优先直连或自定义 API 地址，默认允许在直连失败时经公共加速线路转发（可在上方关闭）。",
             fontSize = 11.sp,
             lineHeight = 16.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -612,12 +612,90 @@ fun SettingsScreen() {
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    "0.7.0 · MVP",
+                    "${BuildConfig.VERSION_NAME} · MVP",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "检查更新",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        UpdateManager.lastCheckMessage ?: "每次启动自动检查，有新版本时弹窗提示",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = if (UpdateManager.lastCheckMessage?.startsWith("检查失败") == true) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                if (UpdateManager.checking) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                } else {
+                    TextButton(
+                        onClick = { scope.launch { UpdateManager.check(manual = true) } },
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("检查更新", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text(
+                "更新源",
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+            Text(
+                "默认码云，国内访问更稳定；GitHub 接口可能受网络或匿名限流影响，失败时会自动尝试另一来源。",
+                fontSize = 11.sp,
+                lineHeight = 15.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, bottom = 6.dp)
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = SettingsStore.updateSource == "gitee",
+                    onClick = {
+                        SettingsStore.updateUpdateSource("gitee")
+                        UpdateManager.lastCheckMessage = null
+                    },
+                    label = { Text("码云（推荐）", fontSize = 11.5.sp) }
+                )
+                FilterChip(
+                    selected = SettingsStore.updateSource == "github",
+                    onClick = {
+                        SettingsStore.updateUpdateSource("github")
+                        UpdateManager.lastCheckMessage = null
+                    },
+                    label = { Text("GitHub", fontSize = 11.5.sp) }
+                )
+            }
         }
+        Text(
+            "新版本安装包由内置下载器获取（自动选加速线路并显示在「下载」页），下载完成后点击任务即可安装；更新检查只读取 Release 信息，不会自动安装。",
+            fontSize = 11.sp,
+            lineHeight = 16.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 6.dp)
+        )
         Text(
             "星榜是非官方 GitHub 客户端，与 GitHub, Inc. 无关联。项目数据来自 GitHub 公共接口；Release 文件由第三方开源项目提供，请自行确认许可与安全性。下载的文件不会自动安装。",
             fontSize = 11.sp,
