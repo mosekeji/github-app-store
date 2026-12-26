@@ -1,6 +1,6 @@
 # 星榜 · GitHub 应用商店 技术方案
 
-> **文档约定**：本文档描述 App 当前版本（`0.8.0`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
+> **文档约定**：本文档描述 App 当前版本（`0.9.0`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
 >
 > 文中原理示意图位于 `docs/tech/`，界面截图为真实界面（预置演示数据）位于 `docs/screenshots/`。
 
@@ -8,7 +8,7 @@
 
 ## 1. 产品定位与设计边界
 
-**星榜**是一个应用商店式的 Android GitHub 客户端：首页以榜单发现热门项目，按分类浏览，进入详情直接阅读 README，并可在应用内浏览 Release 资产、选择文件下载；同时支持项目汉化、项目打星、Token 登录后的仓库管理，以及应用自身的版本更新检查。
+**星榜**是一个应用商店式的 Android GitHub 客户端：首页以榜单发现热门项目，按分类浏览，进入详情直接阅读 README，并可在应用内浏览 Release 资产、选择文件下载；同时支持项目汉化、项目打星、本地项目关注、项目分享、Token 登录后的仓库管理，以及应用自身的版本更新检查。
 
 ### 1.1 三条边界
 
@@ -37,13 +37,13 @@
 | 层 | 模块 | 职责 |
 | --- | --- | --- |
 | **表现层** | `MainActivity`、`HomeScreen`、`CategoriesScreen`、`DetailScreen`、`DownloadsScreen`、`MeScreen`、`SettingsScreen` | 单 Activity + Jetpack Compose（Material 3）；底部 5 个 Tab，详情页以覆盖层形式打开 |
-| **状态/业务层** | `SettingsStore`、`NetworkConfig`、`GithubApi`、`DownloadStore`、`Translator` / `MarkdownTranslator`、`UpdateManager` | 全部为 Kotlin `object` 单例，用 Compose `mutableStateOf` 暴露状态，界面读取即自动订阅 |
+| **状态/业务层** | `SettingsStore`、`FollowStore`、`NetworkConfig`、`GithubApi`、`DownloadStore`、`Translator` / `MarkdownTranslator`、`UpdateManager` | 全部为 Kotlin `object` 单例，用 Compose `mutableStateOf` / `mutableStateListOf` 暴露状态，界面读取即自动订阅 |
 | **系统能力层** | OkHttp（含应用内 DNS）、WebView、DownloadManager、SharedPreferences、应用私有目录、公共下载目录 | 只做本 App 内的事，不触碰系统全局网络配置 |
 | **外部服务** | GitHub REST API、公共加速镜像 / 匿名 API 反代、翻译引擎（自定义 OpenAI 兼容 / Google / MyMemory）、码云与 GitHub 的 Release 接口 | 只访问公开资源；镜像、反代、翻译站可见请求 URL 与来源 IP |
 
 ### 2.2 进程与运行模型
 
-- **单 Activity**：`MainActivity` 在 `onCreate` 中依次初始化 `SettingsStore`、`DownloadStore`、`NetworkConfig`、`Translator`，然后 `setContent { XingbangTheme { XingbangApp() } }`。
+- **单 Activity**：`MainActivity` 在 `onCreate` 中依次初始化 `SettingsStore`、`DownloadStore`、`FollowStore`、`NetworkConfig`、`Translator`，然后 `setContent { XingbangTheme { XingbangApp() } }`。
 - **全局状态**：各 `object` 内部的 `mutableStateOf` 字段在组合范围内被读取时自动触发重组；无 ViewModel、无依赖注入框架。
 - **启动并发任务**：`XingbangApp` 内三个 `LaunchedEffect(Unit)` 并行执行：
   1. `NetworkConfig.refresh(context)`：拉取远程 `network-config.json`、并发测速下载镜像 / API 反代 / 候选 IP，并触发 `DownloadStore.failoverFailed(context)` 续上上次失败但仍有候选线路的下载任务。
@@ -63,13 +63,15 @@
 
 | 界面 | 截图 |
 | --- | --- |
-| 榜单首页 | ![榜单首页](./screenshots/01-home.png) |
+| 榜单首页（周期条右侧为关注入口） | ![榜单首页](./screenshots/01-home.png) |
 | 分类浏览 | ![分类浏览](./screenshots/02-categories.png) |
-| 项目详情与打星 | ![项目详情](./screenshots/03-detail.png) |
+| 项目详情（分享 / 浏览器打开、Star 与关注并排） | ![项目详情](./screenshots/03-detail.png) |
 | Release 选择面板 | ![Release 选择](./screenshots/04-release-sheet.png) |
 | 我的与仓库管理 | ![我的](./screenshots/05-me.png) |
 | 设置 · 网络线路 | ![设置网络](./screenshots/06-settings-network.png) |
 | 设置 · 关于与更新 | ![设置关于](./screenshots/07-settings-about.png) |
+| 关注列表 | ![关注列表](./screenshots/08-follow-list.png) |
+| 项目卡片长按关注菜单 | ![长按关注菜单](./screenshots/09-follow-menu.png) |
 
 ### 3.1 榜单首页
 
@@ -85,8 +87,15 @@
 - **分类联动**：选中分类后 `categorySlug` 非 `all`，索引 `Catalog.categoryBySlug` 得到 topic 并拼入查询；分类 Topic 返回 `422` 时回退到不带 topic 的全局榜单，避免出现空列表。
 - **搜索**：顶部输入框回车触发 `GithubApi.searchRepos(keyword)`，直接把关键词作为 `q` 查询 `/search/repositories`，同样按 Star 降序取前 30 条；空关键词不发起请求。
 - **刷新**：下拉刷新（`SwipeRefreshLayout`）会把 `force = true` 传给缓存读取，强制绕过 5 分钟内存缓存重新请求。
-- **列表项**：名次徽标（前 3 名高亮）、项目头像、`owner/name`、描述（开启“列表描述翻译”时异步显示中文描述）、语言色点、Star 数与 Fork 数。
-- **状态文案**：首次加载显示骨架/加载态；空结果提示“没有找到匹配的项目”；出错显示错误信息与“重试”按钮。
+- **列表项**：名次徽标（前 3 名高亮）、项目头像、`owner/name`（已关注项目在名称右侧显示蓝色书签角标）、描述（开启“列表描述翻译”时异步显示中文描述）、语言色点、Star 数与 Fork 数。
+- **长按关注**：`RepoCard` 使用 `combinedClickable`，长按触觉反馈并弹出 `DropdownMenu`，仅一项：未关注显示「关注项目」，已关注显示「取消关注」；操作后 Toast 反馈“已关注 / 已取消关注 {fullName}”。单击仍然进入详情。
+- **关注入口**：周期条同一行右侧为独立胶囊按钮「书签 + 关注 + 数量徽标」（蓝色强调色 `#2563EB`，与主题绿色周期条区分，避免被误认为第四种榜单周期）。点击后进入**关注列表**：
+  - 周期条仍显示但无选中项，关注按钮高亮；
+  - 下方标题「我的关注」与「N 个项目 · 保存在本机」，右侧「返回榜单」；
+  - 关注列表卡片不显示名次，卡片带已关注角标，长按菜单只显示「取消关注」；点击卡片照常进入详情；
+  - 空列表显示引导文案：“在榜单页长按项目卡片，或在项目详情页点击「关注」，就会出现在这里。关注只保存在本机，不需要登录 GitHub。”；
+  - 再次点击关注按钮、点击任一周期或“返回榜单”都会回到榜单；在关注状态下输入并提交搜索会退出关注视图，进入搜索结果。
+- **状态文案**：首次加载显示骨架/加载态；空结果提示“没有搜索到相关项目”；出错显示错误信息与“重试”按钮。
 
 ### 3.2 分类浏览
 
@@ -97,12 +106,12 @@
 
 详情页由 `DetailScreen(repo, onBack, onDownload)` 实现，自上而下包含：
 
-1. **顶栏**：返回按钮、`owner/name` 标题、右上角“在浏览器打开”（`ACTION_VIEW` 打开 `repo.htmlUrl`）。
+1. **顶栏**：返回按钮、`owner/name` 标题（过长时省略）、右上角并排两个图标按钮：“分享项目”（分享图标）与保留的“在浏览器打开”（`ACTION_VIEW` 打开 `repo.htmlUrl`）。
 2. **项目简介卡片**：
    - 项目头像（`OwnerAvatar`）、全名、`owner · license`；
    - 项目描述（根据汉化设置自动翻译后展示）；
-   - 元信息行 `RepoMetaRow`：语言色点 + 语言、Star 数、Fork 数；
-   - **Star 按钮**（`StarButton`），右侧与元信息同一行。
+   - 元信息行 `RepoMetaRow(showForks = false)`：语言色点 + 语言、Star 数（详情卡片不显示 Fork，为右侧两个按钮留出宽度）；
+   - 右下角并排 **Star 按钮**（`StarButton`）与**关注按钮**（`FollowButton`），两者状态互相独立，可同时点亮；关注不依赖登录，Star 需要登录。
 3. **下载入口**：通栏绿色按钮“下载 Release · 选择版本与文件”，点击后展示 Release 底部弹层。
 4. **README 区域**：`ReadmeWebView` 渲染 README；支持下拉刷新；翻译进行中在顶部显示进度条，完成后译文整体替换原文。
 
@@ -120,7 +129,33 @@
 - **防重复**：点击时若本地 `starred` 仍为 `null`，会先同步查询一次真实状态，再决定提示“已经 Star 过”或执行打星；成功后本地置为 `true` 并 Toast “已 Star {fullName}”。
 - **异常**：失败时 Toast 服务端错误（如权限不足、限流），按钮恢复可点击状态。
 
-#### 3.3.2 README 加载与刷新
+#### 3.3.2 关注按钮与本地关注
+
+| 条件 | 按钮外观 | 点击行为 |
+| --- | --- | --- |
+| 未关注 | 白底、蓝色描边（`FollowBlue = #2563EB` 45% 透明），空心书签 + “关注” | `FollowStore.toggle(repo)` 写入关注快照，Toast “已关注 {fullName}”，按钮变为已关注态 |
+| 已关注 | 蓝底白字，实心书签 + “取消关注” | 从关注列表移除，Toast “已取消关注 {fullName}”，按钮恢复未关注态 |
+| 已关注数达到 200（`FollowStore.MAX_ITEMS`） | 未关注态 | Toast “关注已达上限（200 个），请先取消部分关注”，不写入 |
+
+- 按钮是否已关注由 `FollowStore.isFollowed(repo)` 推导；`FollowStore.items` 是 `SnapshotStateList`，详情页按钮、列表卡片角标、榜单入口数量徽标、关注列表订阅同一份状态，任一处切换都会即时联动。
+- 关注与 Star 完全解耦：Star 调用 GitHub API 且需要 Token，关注只读写本机存储、不产生任何网络请求。
+- 进入详情页时不会自动刷新关注快照；关注列表展示的是关注当时的名称、描述、语言、Star 等数据，点进详情后照常请求最新 README、Release。
+
+#### 3.3.3 项目分享
+
+- 点击顶栏“分享项目”调用 `shareRepo(context, repo)`：构造 `Intent(Intent.ACTION_SEND)`，`type = "text/plain"`，`EXTRA_SUBJECT = repo.fullName`，`EXTRA_TEXT` 由 `buildShareText(repo)` 生成，再以 `Intent.createChooser(send, "分享项目")` 调起系统分享面板。
+- 分享文本格式（纯文本，不含图片与链接预览）：
+
+  ```text
+  项目名称：owner/name
+  仓库地址：https://github.com/owner/name
+  项目描述：项目原始描述
+  ```
+
+  仓库地址取 `repo.htmlUrl`，为空时拼接 `https://github.com/{owner}/{name}`；项目没有描述时省略“项目描述”整行，不留空行。
+- 分享内容只携带用户主动点击分享的这段文本，不含 Token、账号信息或其他本地数据；由系统分享面板决定目标应用，App 不接入任何第三方分享 SDK。
+
+#### 3.3.4 README 加载与刷新
 
 - 进入详情即请求 `GithubApi.getReadme(owner, name)`（默认命中 5 分钟内存缓存；下拉刷新或重试 `force = true`）。
 - `404` 视为“该仓库没有 README”，页面显示提示但仍可下载 Release。
@@ -191,7 +226,7 @@
    - “翻译接口地址（OpenAI 兼容）”（默认 `https://api.siliconflow.cn/v1`）、“API Key（可选）”、“模型名称”（默认 `Qwen/Qwen2.5-7B-Instruct`）与“测试翻译”按钮；
    - 翻译缓存条数与“清空缓存”按钮（清理内存与磁盘译文文件）。
 5. **关于**
-   - 版本行显示 `版本名 · MVP`（如 `0.8.0 · MVP`）；
+   - 版本行显示 `版本名 · MVP`（如 `0.9.0 · MVP`）；
    - “检查更新”行：展示 `UpdateManager.lastCheckMessage`（失败为红色），检查中显示进度圈；点击执行 `UpdateManager.check(manual = true)`；
    - “更新源” chips：**码云（推荐，默认）** / GitHub，切换后写入 `SettingsStore.updateSource` 并清空旧检查结果；
    - 说明文字说明更新包走内置下载器、更新源可切换。
@@ -215,17 +250,18 @@ app/src/main/
 │   └── purify.min.js          # HTML 净化（DOMPurify）
 ├── java/com/xingbang/app/
 │   ├── MainActivity.kt        # 单 Activity、导航框架、下载权限、更新弹窗
-│   ├── HomeScreen.kt          # 榜单、周期切换、分类筛选、搜索
+│   ├── HomeScreen.kt          # 榜单、周期切换、分类筛选、搜索、关注入口与关注列表
 │   ├── CategoriesScreen.kt    # 18 个编辑分类网格
-│   ├── DetailScreen.kt        # 详情、Star 按钮、Release 选择弹层、README/翻译状态
+│   ├── DetailScreen.kt        # 详情、分享按钮、Star 与关注按钮、Release 选择弹层、README/翻译状态
 │   ├── DownloadsScreen.kt     # 下载任务列表与操作
 │   ├── MeScreen.kt            # 登录、我的仓库、新建/编辑/删除仓库、发布 Release
 │   ├── SettingsScreen.kt      # 五分区设置
-│   ├── Components.kt          # 通用组件：RepoCard、OwnerAvatar、RepoMetaRow、MessageState、翻译辅助
+│   ├── Components.kt          # 通用组件：RepoCard（长按菜单/关注角标）、OwnerAvatar、RepoMetaRow、MessageState、翻译辅助
 │   ├── Avatars.kt             # 头像加载（LruCache + 失败短缓存）
 │   ├── Theme.kt               # 浅色/深色 Material 3 配色
 │   ├── Models.kt              # 数据模型与 Catalog（周期、分类）
 │   ├── SettingsStore.kt       # 设置持久化
+│   ├── FollowStore.kt         # 本地关注列表（JSON 快照、切换、上限 200）
 │   ├── GithubApi.kt           # GitHub REST 封装、多线路执行、缓存
 │   ├── NetworkConfig.kt       # 远程配置、镜像/反代/IP 测速与排序
 │   ├── DownloadStore.kt       # 下载队列、候选线路、失败切换、打开
@@ -269,6 +305,7 @@ app/src/main/
 | 存储 | 位置 / 键 | 内容 |
 | --- | --- | --- |
 | 下载任务 | `xingbang_downloads` / `tasks` | 任务 JSON 数组（`id`、`owner`、`repo`、`tag`、`fileName`、`size`、`url`、`relativePath`、`createdAt`、`candidates`、`attempt`） |
+| 项目关注 | `xingbang_follows` / `items` | `Repo` 快照 JSON 数组（最新关注在前，最多 200 条；字段同 `Repo`，缺失字段回退默认值，无法解析的记录忽略） |
 | 网络测速结果 | `NetworkConfig` 内部 SharedPreferences | 镜像列表与排序、API 反代列表与排序、候选 IP 与排序、API 延迟、更新时间、来源、配置版本 |
 | 翻译缓存 | 内存 `LinkedHashMap`（LRU 1200 条）+ `filesDir/translate_cache/`（SHA-1 文件名，最多 900 个） | 文本 → 译文 |
 | API 响应缓存 | 进程内存 | 榜单、搜索、README 等，TTL 5 分钟 |
@@ -585,7 +622,7 @@ app/src/main/
 1. 修改 `app/build.gradle.kts` 中的 `versionCode`（递增）与 `versionName`；
 2. 同步更新本文档中受影响的章节与 `README.md`（**直接改写正文，不追加更新日志式条目**），如有网络配置变化同步提交 `network-config.json`；
 3. `./gradlew assembleRelease` 生成 APK；
-4. 提交并推送代码，打同名标签（如 `v0.8.0`）到 GitHub 与码云；
+4. 提交并推送代码，打同名标签（如 `v0.9.0`）到 GitHub 与码云；
 5. 在两个平台创建同名 Release：GitHub 上传 `xingbang-v{版本}.apk`，码云上传 `GitHub应用商店-星榜-v{版本}.apk`，填写更新说明；
 6. 下载两处附件并校验 SHA-256 与本地 APK 一致；
 7. 旧版本 App 启动检查或手动检查即可发现新版本，弹窗引导用户经内置下载器更新。
@@ -617,8 +654,8 @@ app/src/main/
 | 组件 | 作用 |
 | --- | --- |
 | `rememberAutoTranslated(text, enabled)` | 列表/详情中的短文本自动翻译状态机，返回当前展示文本与是否翻译中 |
-| `RepoCard(repo, rank, onClick)` | 榜单/搜索卡片：名次、头像、全名、描述（可翻译）、语言色点、Star、Fork |
-| `RepoMetaRow(repo)` | 语言、Star、Fork 一行元信息 |
+| `RepoCard(repo, rank, followed, onToggleFollow, onClick)` | 榜单/搜索/关注列表卡片：名次、头像、全名、已关注书签角标、描述（可翻译）、语言色点、Star、Fork；长按弹出「关注项目 / 取消关注」唯一菜单项 |
+| `RepoMetaRow(repo, showForks)` | 语言、Star、Fork 一行元信息；详情卡片 `showForks = false` |
 | `OwnerAvatar(owner, size)` | 头像与首字母回退 |
 | `MessageState` | 空态 / 错误态 + 重试按钮的统一布局 |
 | `SectionLabel`、`PillTag` | 设置分区标题、彩色标签 |
@@ -638,6 +675,7 @@ app/src/main/
 | 写操作重复提交 | `executeJson` 只在连接建立前换线；否则直接返回错误 |
 | 虚假镜像 / 假 IP | 探测不仅要求连通，还校验 `/rate_limit`、`/meta` 内容特征；TLS 证书仍按 `api.github.com` 校验 |
 | 第三方可见信息 | 使用公共镜像 / 反代 / 免费翻译时，对方可见请求 URL、目标地址与来源 IP；文档与设置页均向用户说明 |
+| 关注与分享数据 | 关注快照只写入本机 `SharedPreferences`，不上传；分享只通过系统 `ACTION_SEND` 发送用户点击的文本（名称、地址、描述），不含 Token 与其他本地数据 |
 
 App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位置、相机等无关权限。
 
@@ -684,6 +722,7 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
 | Release 仅列最近 10 条 | 可按需增加“加载更多” |
 | 更新安装 | 走系统安装器，需要用户确认；不提供静默自更新 |
 | 签名 | 发布包仍使用 debug 签名，正式分发前需替换为正式 keystore |
+| 关注仅为本地列表 | 最多 200 个项目，快照不自动刷新，不跨设备同步；不提供“全部清空”，需逐个取消关注 |
 
 ---
 
@@ -701,6 +740,8 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
 | 语言检测、翻译解析、引擎链、缓存 | `Translate.kt` |
 | 详情页、Star 按钮、Release 面板 | `DetailScreen.kt` |
 | 账号登录、仓库管理、发布 Release | `MeScreen.kt` |
+| 关注存储、切换、快照 JSON、上限 | `FollowStore.kt` |
+| 榜单关注入口、关注列表、分享文本与分享 Intent | `HomeScreen.kt` / `DetailScreen.kt` |
 | 设置界面（含关于与更新） | `SettingsScreen.kt` |
 | 版本检查与双源回退 | `UpdateManager.kt` |
 | 主题、通用组件、头像 | `Theme.kt` / `Components.kt` / `Avatars.kt` |

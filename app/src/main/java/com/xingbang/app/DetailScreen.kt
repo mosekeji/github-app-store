@@ -31,8 +31,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.Button
@@ -99,6 +102,7 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
     val loggedIn = SettingsStore.githubToken.isNotBlank()
     var starred by remember(repo.owner, repo.name) { mutableStateOf<Boolean?>(null) }
     var starBusy by remember { mutableStateOf(false) }
+    val followed = FollowStore.isFollowed(repo)
 
     BackHandler { onBack() }
 
@@ -241,6 +245,9 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            IconButton(onClick = { shareRepo(context, repo) }) {
+                Icon(Icons.Filled.Share, contentDescription = "分享项目", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             IconButton(onClick = { openBrowser(context, repo.htmlUrl) }) {
                 Icon(Icons.Filled.OpenInNew, contentDescription = "在浏览器打开", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -307,13 +314,28 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { RepoMetaRow(repo) }
-                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.weight(1f)) { RepoMetaRow(repo, showForks = false) }
+                    Spacer(Modifier.width(4.dp))
                     StarButton(
                         loggedIn = loggedIn,
                         starred = starred,
                         busy = starBusy,
                         onClick = { onStarClick() }
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    FollowButton(
+                        followed = followed,
+                        onClick = {
+                            when (FollowStore.toggle(repo)) {
+                                true -> Toast.makeText(context, "已关注 ${repo.fullName}", Toast.LENGTH_SHORT).show()
+                                false -> Toast.makeText(context, "已取消关注 ${repo.fullName}", Toast.LENGTH_SHORT).show()
+                                null -> Toast.makeText(
+                                    context,
+                                    "关注已达上限（${FollowStore.MAX_ITEMS} 个），请先取消部分关注",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
                     )
                 }
             }
@@ -839,7 +861,7 @@ private fun StarButton(
             .background(background)
             .border(1.dp, tint.copy(alpha = if (!loggedIn) 0.25f else 0.45f), RoundedCornerShape(10.dp))
             .clickable(enabled = !busy, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (busy) {
@@ -853,16 +875,75 @@ private fun StarButton(
                 imageVector = if (filled) Icons.Filled.Star else Icons.Filled.StarBorder,
                 contentDescription = if (filled) "已 Star" else "给项目打星",
                 tint = tint,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(15.dp)
             )
         }
-        Spacer(Modifier.width(4.dp))
+        Spacer(Modifier.width(3.dp))
         Text(
             text = if (filled) "已 Star" else "Star",
-            fontSize = 12.sp,
+            fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = tint
         )
+    }
+}
+
+@Composable
+private fun FollowButton(
+    followed: Boolean,
+    onClick: () -> Unit
+) {
+    val tint = if (followed) Color.White else FollowBlue
+    val background = if (followed) FollowBlue else MaterialTheme.colorScheme.surface
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(background)
+            .border(
+                1.dp,
+                FollowBlue.copy(alpha = if (followed) 1f else 0.45f),
+                RoundedCornerShape(10.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = if (followed) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+            contentDescription = if (followed) "取消关注" else "关注项目",
+            tint = tint,
+            modifier = Modifier.size(15.dp)
+        )
+        Spacer(Modifier.width(3.dp))
+        Text(
+            text = if (followed) "取消关注" else "关注",
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = tint
+        )
+    }
+}
+
+private fun buildShareText(repo: Repo): String = buildString {
+    append("项目名称：").append(repo.fullName).append('\n')
+    append("仓库地址：").append(repo.htmlUrl.ifBlank { "https://github.com/${repo.owner}/${repo.name}" })
+    val desc = repo.description?.trim()
+    if (!desc.isNullOrBlank()) {
+        append('\n')
+        append("项目描述：").append(desc)
+    }
+}
+
+private fun shareRepo(context: Context, repo: Repo) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, repo.fullName)
+        putExtra(Intent.EXTRA_TEXT, buildShareText(repo))
+    }
+    try {
+        context.startActivity(Intent.createChooser(send, "分享项目").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Exception) {
+        Toast.makeText(context, "无法调起系统分享", Toast.LENGTH_SHORT).show()
     }
 }
 

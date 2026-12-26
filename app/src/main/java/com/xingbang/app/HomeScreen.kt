@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -78,12 +79,19 @@ fun HomeScreen(
     var refreshing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var reloadTick by remember { mutableIntStateOf(0) }
+    var showFollow by rememberSaveable { mutableStateOf(false) }
     val searching = submitted.isNotBlank()
     val period = Catalog.periodByKey(periodKey)
     val category = Catalog.categoryBySlug(categorySlug)
     val tokenVersion = SettingsStore.githubToken
 
-    LaunchedEffect(categorySlug, periodKey, submitted, reloadTick, tokenVersion) {
+    LaunchedEffect(categorySlug, periodKey, submitted, reloadTick, tokenVersion, showFollow) {
+        if (showFollow) {
+            loading = false
+            refreshing = false
+            error = null
+            return@LaunchedEffect
+        }
         loading = true
         error = null
         try {
@@ -111,7 +119,20 @@ fun HomeScreen(
             return
         }
         focusManager.clearFocus()
+        showFollow = false
         submitted = q
+    }
+
+    fun toggleFollow(repo: Repo) {
+        when (FollowStore.toggle(repo)) {
+            true -> Toast.makeText(context, "已关注 ${repo.fullName}", Toast.LENGTH_SHORT).show()
+            false -> Toast.makeText(context, "已取消关注 ${repo.fullName}", Toast.LENGTH_SHORT).show()
+            null -> Toast.makeText(
+                context,
+                "关注已达上限（${FollowStore.MAX_ITEMS} 个），请先取消部分关注",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -196,117 +217,206 @@ fun HomeScreen(
                 .fillMaxSize()
                 .weight(1f)
         ) {
+            val follows = FollowStore.items
+            val followCount = follows.size
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-            if (!searching) {
-                item(key = "cats") {
-                    CategoryRow(selected = categorySlug, onSelect = onCategoryChange)
-                }
-                item(key = "period") {
-                    Column {
-                        PeriodSelector(selectedKey = periodKey, onSelect = onPeriodChange)
-                        Text(
-                            text = buildString {
-                                append("冷启动榜 · 近 ${period.days} 天有推送 · 按总 Star 排序")
-                                if (category != null) append(" · #${category.topic}")
-                            },
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 20.dp, top = 6.dp, end = 16.dp)
-                        )
+                if (!searching) {
+                    item(key = "cats") {
+                        CategoryRow(selected = categorySlug, onSelect = onCategoryChange)
                     }
-                }
-            } else {
-                item(key = "searchheader") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "搜索「$submitted」的结果",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Text(
-                            "返回榜单",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    query = ""
-                                    submitted = ""
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-            }
-
-            if (loading && repos.isNotEmpty()) {
-                item(key = "refreshbar") {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .height(2.dp),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
-            when {
-                loading && repos.isEmpty() -> item(key = "loading") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 56.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-
-                error != null -> item(key = "error") {
-                    val errText = buildString {
-                        append(error ?: "")
-                        if (error?.contains("网络连接失败") == true) {
-                            append("\n已自动尝试直连优选 IP 与匿名 API 反代；仍失败可在「设置」里填写自定义 API 地址，或更换网络后重试。")
+                    item(key = "period") {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                PeriodSelector(
+                                    selectedKey = if (showFollow) "" else periodKey,
+                                    onSelect = {
+                                        showFollow = false
+                                        onPeriodChange(it)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                FollowEntry(
+                                    active = showFollow,
+                                    count = followCount,
+                                    onClick = {
+                                        if (showFollow) {
+                                            showFollow = false
+                                        } else {
+                                            query = ""
+                                            submitted = ""
+                                            showFollow = true
+                                        }
+                                    }
+                                )
+                            }
+                            if (!showFollow) {
+                                Text(
+                                    text = buildString {
+                                        append("冷启动榜 · 近 ${period.days} 天有推送 · 按总 Star 排序")
+                                        if (category != null) append(" · #${category.topic}")
+                                    },
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 20.dp, top = 6.dp, end = 16.dp)
+                                )
+                            }
                         }
                     }
-                    MessageState(
-                        emoji = "📡",
-                        title = "加载失败",
-                        message = errText,
-                        actionLabel = "重试",
-                        onAction = { reloadTick++ }
-                    )
+                } else {
+                    item(key = "searchheader") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "搜索「$submitted」的结果",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                "返回榜单",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        query = ""
+                                        submitted = ""
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
 
-                repos.isEmpty() && !loading -> item(key = "empty") {
-                    MessageState(
-                        emoji = "🔍",
-                        title = if (searching) "没有找到相关项目" else "这个分类暂时没有符合条件的项目",
-                        message = if (searching) "换一个关键词试试。" else "可以切换到更长的周期或稍后再看。"
-                    )
-                }
+                if (showFollow) {
+                    item(key = "followheader") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "我的关注",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    if (followCount == 0) "还没有关注的项目" else "${followCount} 个项目 · 保存在本机",
+                                    fontSize = 11.5.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                "返回榜单",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showFollow = false }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    if (follows.isEmpty()) {
+                        item(key = "followempty") {
+                            MessageState(
+                                emoji = "🔖",
+                                title = "还没有关注的项目",
+                                message = "在榜单页长按项目卡片，或在项目详情页点击「关注」，就会出现在这里。\n关注只保存在本机，不需要登录 GitHub。"
+                            )
+                        }
+                    } else {
+                        items(follows, key = { "follow-${it.owner}-${it.name}" }) { repo ->
+                            RepoCard(
+                                repo = repo,
+                                rank = null,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                followed = true,
+                                onToggleFollow = { toggleFollow(repo) },
+                                onClick = { onOpenRepo(repo) }
+                            )
+                        }
+                    }
+                } else {
+                    if (loading && repos.isNotEmpty()) {
+                        item(key = "refreshbar") {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .height(2.dp),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
 
-                else -> itemsIndexed(repos, key = { index, repo -> "${repo.id}-$index" }) { index, repo ->
-                    RepoCard(
-                        repo = repo,
-                        rank = if (searching) null else index + 1,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        onClick = { onOpenRepo(repo) }
-                    )
-                }
+                    when {
+                        loading && repos.isEmpty() -> item(key = "loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 56.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+
+                        error != null -> item(key = "error") {
+                            val errText = buildString {
+                                append(error ?: "")
+                                if (error?.contains("网络连接失败") == true) {
+                                    append("\n已自动尝试直连优选 IP 与匿名 API 反代；仍失败可在「设置」里填写自定义 API 地址，或更换网络后重试。")
+                                }
+                            }
+                            MessageState(
+                                emoji = "📡",
+                                title = "加载失败",
+                                message = errText,
+                                actionLabel = "重试",
+                                onAction = { reloadTick++ }
+                            )
+                        }
+
+                        repos.isEmpty() && !loading -> item(key = "empty") {
+                            MessageState(
+                                emoji = "🔍",
+                                title = if (searching) "没有找到相关项目" else "这个分类暂时没有符合条件的项目",
+                                message = if (searching) "换一个关键词试试。" else "可以切换到更长的周期或稍后再看。"
+                            )
+                        }
+
+                        else -> itemsIndexed(repos, key = { index, repo -> "${repo.id}-$index" }) { index, repo ->
+                            RepoCard(
+                                repo = repo,
+                                rank = if (searching) null else index + 1,
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                followed = FollowStore.isFollowed(repo),
+                                onToggleFollow = { toggleFollow(repo) },
+                                onClick = { onOpenRepo(repo) }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -355,11 +465,9 @@ private fun ChipPill(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PeriodSelector(selectedKey: String, onSelect: (String) -> Unit) {
+private fun PeriodSelector(selectedKey: String, onSelect: (String) -> Unit, modifier: Modifier = Modifier) {
     Row(
-        modifier = Modifier
-            .padding(horizontal = 16.dp)
-            .fillMaxWidth()
+        modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .padding(3.dp)
@@ -382,6 +490,46 @@ private fun PeriodSelector(selectedKey: String, onSelect: (String) -> Unit) {
                     fontSize = 13.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FollowEntry(active: Boolean, count: Int, onClick: () -> Unit) {
+    val bg = if (active) FollowBlue else FollowBlue.copy(alpha = 0.10f)
+    val tint = if (active) Color.White else FollowBlue
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .border(1.dp, FollowBlue.copy(alpha = if (active) 1f else 0.45f), RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Bookmark,
+            contentDescription = "关注",
+            tint = tint,
+            modifier = Modifier.size(15.dp)
+        )
+        Spacer(Modifier.width(3.dp))
+        Text("关注", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = tint)
+        if (count > 0) {
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (active) Color.White.copy(alpha = 0.28f) else FollowBlue)
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            ) {
+                Text(
+                    count.toString(),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
                 )
             }
         }

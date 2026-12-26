@@ -1,9 +1,11 @@
 package com.xingbang.app
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +18,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -30,6 +38,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -111,7 +121,7 @@ fun OwnerAvatar(owner: String, size: Dp = 40.dp) {
 }
 
 @Composable
-fun RepoMetaRow(repo: Repo) {
+fun RepoMetaRow(repo: Repo, showForks: Boolean = true) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (!repo.language.isNullOrBlank()) {
             Box(
@@ -121,76 +131,157 @@ fun RepoMetaRow(repo: Repo) {
                     .background(languageColor(repo.language))
             )
             Spacer(Modifier.width(4.dp))
-            Text(repo.language, fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                repo.language,
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
             Spacer(Modifier.width(10.dp))
         }
         Text(
             "★ ${formatCount(repo.stars)}",
             fontSize = 11.5.sp,
             fontWeight = FontWeight.SemiBold,
-            color = Color(0xFFD97706)
+            color = Color(0xFFD97706),
+            maxLines = 1
         )
-        Spacer(Modifier.width(10.dp))
-        Text(
-            "Fork ${formatCount(repo.forks)}",
-            fontSize = 11.5.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        if (showForks) {
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "Fork ${formatCount(repo.forks)}",
+                fontSize = 11.5.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun RepoCard(repo: Repo, rank: Int?, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
-        shadowElevation = 1.dp
-    ) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
-            if (rank != null) {
-                Box(Modifier.width(24.dp).padding(top = 3.dp), contentAlignment = Alignment.TopCenter) {
-                    Text(
-                        text = rank.toString(),
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = if (rank <= 3) 17.sp else 13.sp,
-                        color = if (rank <= 3) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+fun RepoCard(
+    repo: Repo,
+    rank: Int?,
+    modifier: Modifier = Modifier,
+    followed: Boolean = false,
+    onToggleFollow: (() -> Unit)? = null,
+    onClick: () -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+
+    Box(modifier = modifier) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = {
+                        if (onToggleFollow != null) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            menuOpen = true
+                        }
+                    }
+                ),
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+            shadowElevation = 1.dp
+        ) {
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
+                if (rank != null) {
+                    Box(Modifier.width(24.dp).padding(top = 3.dp), contentAlignment = Alignment.TopCenter) {
+                        Text(
+                            text = rank.toString(),
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = if (rank <= 3) 17.sp else 13.sp,
+                            color = if (rank <= 3) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                ProjectAvatar(repo, 40.dp)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = repo.fullName,
+                            modifier = Modifier.weight(1f),
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (followed) {
+                            Spacer(Modifier.width(6.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(FollowBlue.copy(alpha = 0.16f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Bookmark,
+                                    contentDescription = "已关注",
+                                    tint = FollowBlue,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (!repo.description.isNullOrBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        val desc = rememberAutoTranslated(
+                            text = repo.description,
+                            enabled = SettingsStore.translateEnabled && SettingsStore.translateListDesc,
+                            maxChars = 300
+                        )
+                        Text(
+                            text = desc ?: repo.description,
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.height(7.dp))
+                    RepoMetaRow(repo)
                 }
             }
-            ProjectAvatar(repo, 40.dp)
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = repo.fullName,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onSurface
+        }
+
+        if (onToggleFollow != null) {
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                containerColor = MaterialTheme.colorScheme.surface
+            ) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = if (followed) "取消关注" else "关注项目",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = FollowBlue
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (followed) Icons.Filled.Bookmark else Icons.Filled.BookmarkBorder,
+                            contentDescription = null,
+                            tint = FollowBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onToggleFollow()
+                    }
                 )
-                if (!repo.description.isNullOrBlank()) {
-                    Spacer(Modifier.height(3.dp))
-                    val desc = rememberAutoTranslated(
-                        text = repo.description,
-                        enabled = SettingsStore.translateEnabled && SettingsStore.translateListDesc,
-                        maxChars = 300
-                    )
-                    Text(
-                        text = desc ?: repo.description,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.height(7.dp))
-                RepoMetaRow(repo)
             }
         }
     }

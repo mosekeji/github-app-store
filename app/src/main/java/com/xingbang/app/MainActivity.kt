@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         SettingsStore.init(applicationContext)
         DownloadStore.init(applicationContext)
+        FollowStore.init(applicationContext)
         NetworkConfig.init(applicationContext)
         Translator.init(applicationContext)
         setContent {
