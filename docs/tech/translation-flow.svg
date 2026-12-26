@@ -1,0 +1,169 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 860" width="1200" height="860">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748B"/>
+    </marker>
+    <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#12A150"/>
+    </marker>
+    <filter id="sh" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="1" stdDeviation="1.5" flood-color="#101828" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+  <style>
+    text { font-family: 'Noto Sans CJK SC','PingFang SC','Microsoft YaHei',sans-serif; fill:#101828; }
+    .title { font-size: 28px; font-weight: 700; }
+    .sub { font-size: 13px; fill:#667085; }
+    .panel-t { font-size: 15px; font-weight: 700; }
+    .box-t { font-size: 13.5px; font-weight: 700; }
+    .body { font-size: 11.8px; fill:#344054; }
+    .small { font-size: 11px; fill:#667085; }
+    .num { font-size: 12px; font-weight: 700; fill:#FFFFFF; }
+    .step { font-size: 11px; font-weight: 700; fill:#0B7A3B; }
+  </style>
+
+  <rect x="0" y="0" width="1200" height="860" rx="20" fill="#FFFFFF"/>
+  <rect x="0.5" y="0.5" width="1199" height="859" rx="20" fill="none" stroke="#E4E7EC"/>
+
+  <text x="44" y="48" class="title">README 项目汉化与渐进渲染流程</text>
+  <text x="44" y="72" class="sub">只翻译自然语言，保护代码、占位符与 Markdown 排版；原文先显示，译文完成后整体替换，不阻塞首屏</text>
+
+  <!-- 主流程区域 -->
+  <rect x="36" y="92" width="1128" height="388" rx="16" fill="#F0FDF4" stroke="#BBF7D0"/>
+  <text x="56" y="122" class="panel-t" style="fill:#0B7A3B">MarkdownTranslator / DetailScreen 执行流程</text>
+  <text x="1144" y="122" text-anchor="end" class="small">仅当「自动翻译非中文项目」开启且原文判定为非中文时执行</text>
+
+  <!-- Row 1 -->
+  <g filter="url(#sh)"><rect x="56" y="146" width="230" height="108" rx="12" fill="#FFFFFF" stroke="#BBE5CB"/></g>
+  <text x="72" y="170" class="step">STEP 1</text>
+  <text x="72" y="190" class="box-t">原文先行渲染</text>
+  <text x="72" y="210" class="body">README 获取成功后立即交给</text>
+  <text x="72" y="227" class="body">WebView 渲染；withFrameNanos</text>
+  <text x="72" y="244" class="body">+ 100ms 确保首帧可见</text>
+
+  <path d="M 286 200 L 311 200" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="320" y="146" width="230" height="108" rx="12" fill="#FFFFFF" stroke="#BBE5CB"/></g>
+  <text x="336" y="170" class="step">STEP 2</text>
+  <text x="336" y="190" class="box-t">语言检测</text>
+  <text x="336" y="210" class="body">stripNonProse() 剔除代码块、</text>
+  <text x="336" y="227" class="body">行内代码、图片、链接与 HTML；</text>
+  <text x="336" y="244" class="body">CJK 占比 ≥ 16% 判为中文</text>
+
+  <path d="M 550 200 L 575 200" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="584" y="146" width="230" height="108" rx="12" fill="#FFFFFF" stroke="#BBE5CB"/></g>
+  <text x="600" y="170" class="step">STEP 3</text>
+  <text x="600" y="190" class="box-t">Markdown 结构化解析</text>
+  <text x="600" y="210" class="body">围栏代码块 / 缩进代码 / 注释 /</text>
+  <text x="600" y="227" class="body">表格分隔线 → Fixed 原样保留；</text>
+  <text x="600" y="244" class="body">标题 / 列表 / 引用 / 表格 / 正文 → Trans</text>
+
+  <path d="M 814 200 L 839 200" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="848" y="146" width="230" height="108" rx="12" fill="#FFFFFF" stroke="#BBE5CB"/></g>
+  <text x="864" y="170" class="step">STEP 4</text>
+  <text x="864" y="190" class="box-t">占位符保护</text>
+  <text x="864" y="210" class="body">行内代码、图片地址、链接 URL、</text>
+  <text x="864" y="227" class="body">HTML 标签替换为 ⟦N⟧；</text>
+  <text x="864" y="244" class="body">链接文字可读时单独翻译</text>
+
+  <!-- 蛇形连接 -->
+  <path d="M 963 254 L 963 282 L 171 282 L 171 311" fill="none" stroke="#12A150" stroke-width="1.8" marker-end="url(#arrG)"/>
+  <text x="567" y="276" text-anchor="middle" class="step">非中文 → 进入后台翻译（原文保持可见，可随时下拉重载 / 切回原文）</text>
+
+  <!-- Row 2 -->
+  <g filter="url(#sh)"><rect x="56" y="316" width="230" height="112" rx="12" fill="#FFFFFF" stroke="#BBE5CB"/></g>
+  <text x="72" y="340" class="step">STEP 5</text>
+  <text x="72" y="360" class="box-t">切批</text>
+  <text x="72" y="380" class="body">按正文字符数累计切批：</text>
+  <text x="72" y="397" class="body">≤ 1300 字符 / ≤ 28 条；单次最多</text>
+  <text x="72" y="414" class="body">18000 字符，超出部分保留原文</text>
+
+  <path d="M 286 370 L 311 370" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="320" y="316" width="230" height="112" rx="12" fill="#FFFFFF" stroke="#BBE5CB"/></g>
+  <text x="336" y="340" class="step">STEP 6</text>
+  <text x="336" y="360" class="box-t">并行翻译</text>
+  <text x="336" y="380" class="body">coroutineScope + launch 并发；</text>
+  <text x="336" y="397" class="body">Semaphore(4) 并发闸门；</text>
+  <text x="336" y="414" class="body">进度回调更新顶部翻译进度条</text>
+
+  <path d="M 550 370 L 575 370" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="584" y="316" width="230" height="112" rx="12" fill="#FFFFFF" stroke="#BBE5CB"/></g>
+  <text x="600" y="340" class="step">STEP 7</text>
+  <text x="600" y="360" class="box-t">回填与校验</text>
+  <text x="600" y="380" class="body">还原占位符与行前缀；表格译文</text>
+  <text x="600" y="397" class="body">竖线数须与原文一致；失败片段</text>
+  <text x="600" y="414" class="body">回退原文，不破坏整篇结构</text>
+
+  <path d="M 814 370 L 839 370" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="848" y="316" width="230" height="112" rx="12" fill="#FFFFFF" stroke="#BBE5CB"/></g>
+  <text x="864" y="340" class="step">STEP 8</text>
+  <text x="864" y="360" class="box-t">整体替换</text>
+  <text x="864" y="380" class="body">生成译文 Markdown → 重建</text>
+  <text x="864" y="397" class="body">HTML → WebView 加载；顶部栏</text>
+  <text x="864" y="414" class="body">可切换查看原文、重试或看进度</text>
+
+  <text x="56" y="462" class="small">失败处理：翻译服务不可用时保留原文，并提示「可在 设置 → 项目汉化 配置翻译接口」；译文按内容缓存，二次打开直接命中。</text>
+
+  <!-- 底部左：引擎链 -->
+  <rect x="36" y="500" width="552" height="316" rx="16" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="56" y="530" class="panel-t" style="fill:#1D4ED8">Translator：多引擎链与降级</text>
+
+  <g filter="url(#sh)"><rect x="56" y="548" width="152" height="66" rx="10" fill="#FFFFFF" stroke="#C7DBFA"/></g>
+  <text x="70" y="572" class="box-t">自定义 OpenAI 兼容</text>
+  <text x="70" y="590" class="small">SiliconFlow / DeepSeek 等</text>
+  <text x="70" y="604" class="small">system prompt 约束逐行对齐</text>
+  <path d="M 208 581 L 229 581" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="234" y="548" width="140" height="66" rx="10" fill="#FFFFFF" stroke="#C7DBFA"/></g>
+  <text x="248" y="572" class="box-t">Google gtx</text>
+  <text x="248" y="590" class="small">免费批量，按行拼接</text>
+  <text x="248" y="604" class="small">≤ 4800 字符 / 次</text>
+  <path d="M 374 581 L 395 581" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="400" y="548" width="168" height="66" rx="10" fill="#FFFFFF" stroke="#C7DBFA"/></g>
+  <text x="414" y="572" class="box-t">MyMemory</text>
+  <text x="414" y="590" class="small">逐条兜底 ≤ 450 字符</text>
+  <text x="414" y="604" class="small">全部失败则该片段保留原文</text>
+
+  <text x="56" y="646" class="box-t">引擎选择与降级顺序</text>
+  <text x="56" y="668" class="body" style="font-size:11.2px">• 自动：有 Key → 自定义 → Google → MyMemory；无 Key → Google → MyMemory</text>
+  <text x="56" y="688" class="body" style="font-size:11.2px">• Google 免费：Google → MyMemory；自定义 API：自定义 → Google → MyMemory</text>
+  <text x="56" y="708" class="body" style="font-size:11.2px">• 上次成功引擎（lastEngine）优先尝试，失败自动降级；OkHttp 超时 45 秒</text>
+
+  <rect x="56" y="726" width="512" height="70" rx="10" fill="#FFFFFF" stroke="#C7DBFA"/>
+  <text x="72" y="749" class="box-t">请求形态</text>
+  <text x="72" y="768" class="body">批量：一次请求传多行，要求返回行数一致；行数错位时回退逐条请求</text>
+  <text x="72" y="785" class="body">OpenAI 兼容：POST {base}/chat/completions，temperature 0.2，非流式</text>
+
+  <!-- 底部右：缓存与边界 -->
+  <rect x="612" y="500" width="552" height="316" rx="16" fill="#F5F3FF" stroke="#DDD6FE"/>
+  <text x="632" y="530" class="panel-t" style="fill:#5B21B6">缓存、边界与列表描述翻译</text>
+
+  <g filter="url(#sh)"><rect x="632" y="548" width="240" height="104" rx="10" fill="#FFFFFF" stroke="#E0D8F8"/></g>
+  <text x="648" y="572" class="box-t">TranslationCache 两级缓存</text>
+  <text x="648" y="593" class="body">键：原文 SHA-1（与引擎无关）</text>
+  <text x="648" y="612" class="body">内存 LRU 1200 条（主线程可 peek）</text>
+  <text x="648" y="631" class="body">磁盘 files/translate_cache，上限</text>
+  <text x="648" y="645" class="body">900 个文件，超限按最旧清理</text>
+
+  <g filter="url(#sh)"><rect x="888" y="548" width="256" height="104" rx="10" fill="#FFFFFF" stroke="#E0D8F8"/></g>
+  <text x="904" y="572" class="box-t">列表 / 简介描述翻译</text>
+  <text x="904" y="593" class="body">rememberAutoTranslated() 异步翻译：</text>
+  <text x="904" y="612" class="body">卡片描述 ≤ 400 字、详情简介 ≤ 600 字；</text>
+  <text x="904" y="631" class="body">内存缓存命中同步返回，不闪烁；</text>
+  <text x="904" y="645" class="body">不阻塞列表滚动与页面打开</text>
+
+  <text x="632" y="688" class="box-t">保护规则</text>
+  <text x="632" y="710" class="body">• 代码块、缩进代码、HTML 注释、分割线：整段不送翻译</text>
+  <text x="632" y="730" class="body">• 行内代码 / 图片 / 链接 URL / HTML 标签 → 占位符，译文不得改动</text>
+  <text x="632" y="750" class="body">• 语言检测排除代码与链接，避免英文代码干扰中文判定</text>
+  <text x="632" y="770" class="body">• 译文与原文等长校验失败、表格竖线数量不一致：该片段保留原文</text>
+  <text x="632" y="790" class="body">• 设置页可一键清空磁盘缓存并查看当前缓存条数</text>
+
+  <text x="44" y="844" class="small">设计取舍：不做整站机器翻译、不注入网页脚本；翻译只发生在客户端展示层，README 原文与项目数据不被修改。</text>
+</svg>

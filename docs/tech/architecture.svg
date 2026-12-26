@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 760" width="1200" height="760">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#94A3B8"/>
+    </marker>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="1" stdDeviation="2" flood-color="#101828" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+  <style>
+    text { font-family: 'Noto Sans CJK SC','PingFang SC','Microsoft YaHei',sans-serif; fill:#101828; }
+    .title { font-size: 28px; font-weight: 700; }
+    .sub { font-size: 13px; fill:#667085; }
+    .band-tag { font-size: 12px; font-weight: 700; fill:#FFFFFF; }
+    .card-t { font-size: 14px; font-weight: 700; }
+    .card-s { font-size: 11.5px; fill:#667085; }
+    .note { font-size: 12px; fill:#475467; }
+    .ext-t { font-size: 13px; font-weight: 700; fill:#1D2939; }
+    .ext-s { font-size: 11.5px; fill:#475467; }
+  </style>
+
+  <rect x="0" y="0" width="1200" height="760" rx="20" fill="#FFFFFF"/>
+  <rect x="0.5" y="0.5" width="1199" height="759" rx="20" fill="none" stroke="#E4E7EC"/>
+
+  <text x="44" y="52" class="title">星榜 App 总体架构</text>
+  <text x="44" y="76" class="sub">Kotlin + Jetpack Compose 单端应用 · 无自建后端 · 选路、翻译、缓存与下载调度全部在本机完成</text>
+
+  <!-- 表现层 -->
+  <rect x="36" y="96" width="1128" height="118" rx="16" fill="#F0FDF4" stroke="#BBF7D0"/>
+  <rect x="36" y="96" width="88" height="28" rx="14" fill="#12A150"/>
+  <text x="80" y="115" text-anchor="middle" class="band-tag">表现层</text>
+  <text x="1140" y="115" text-anchor="end" class="note">Compose 单 Activity · Material 3 · 浅色 / 深色主题</text>
+
+  <g filter="url(#shadow)">
+    <rect x="52" y="136" width="172" height="62" rx="10" fill="#FFFFFF" stroke="#D1E7DA"/>
+    <rect x="237" y="136" width="172" height="62" rx="10" fill="#FFFFFF" stroke="#D1E7DA"/>
+    <rect x="422" y="136" width="172" height="62" rx="10" fill="#FFFFFF" stroke="#D1E7DA"/>
+    <rect x="607" y="136" width="172" height="62" rx="10" fill="#FFFFFF" stroke="#D1E7DA"/>
+    <rect x="792" y="136" width="172" height="62" rx="10" fill="#FFFFFF" stroke="#D1E7DA"/>
+    <rect x="977" y="136" width="172" height="62" rx="10" fill="#FFFFFF" stroke="#D1E7DA"/>
+  </g>
+  <text x="66" y="160" class="card-t">榜单 / 搜索</text>
+  <text x="66" y="180" class="card-s">日周月榜 · 下拉刷新</text>
+  <text x="251" y="160" class="card-t">分类</text>
+  <text x="251" y="180" class="card-s">18 个编辑分类网格</text>
+  <text x="436" y="160" class="card-t">项目详情</text>
+  <text x="436" y="180" class="card-s">README · 汉化 · 打星</text>
+  <text x="621" y="160" class="card-t">Release 弹层</text>
+  <text x="621" y="180" class="card-s">版本切换 · 资产与源码</text>
+  <text x="806" y="160" class="card-t">下载 / 我的</text>
+  <text x="806" y="180" class="card-s">下载管理与账号仓库</text>
+  <text x="991" y="160" class="card-t">设置 / 更新</text>
+  <text x="991" y="180" class="card-s">线路 · 汉化 · 关于与更新</text>
+
+  <!-- 箭头 1 -->
+  <path d="M 600 214 L 600 238" stroke="#94A3B8" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="614" y="231" class="note">状态订阅 / 事件回调</text>
+
+  <!-- 状态与业务层 -->
+  <rect x="36" y="244" width="1128" height="132" rx="16" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <rect x="36" y="244" width="112" height="28" rx="14" fill="#2563EB"/>
+  <text x="92" y="263" text-anchor="middle" class="band-tag">状态与业务层</text>
+  <text x="1140" y="263" text-anchor="end" class="note">单例 Object + Compose mutableStateOf · 阅读即订阅</text>
+
+  <g filter="url(#shadow)">
+    <rect x="52" y="286" width="172" height="74" rx="10" fill="#FFFFFF" stroke="#D3E2F8"/>
+    <rect x="237" y="286" width="172" height="74" rx="10" fill="#FFFFFF" stroke="#D3E2F8"/>
+    <rect x="422" y="286" width="172" height="74" rx="10" fill="#FFFFFF" stroke="#D3E2F8"/>
+    <rect x="607" y="286" width="172" height="74" rx="10" fill="#FFFFFF" stroke="#D3E2F8"/>
+    <rect x="792" y="286" width="172" height="74" rx="10" fill="#FFFFFF" stroke="#D3E2F8"/>
+    <rect x="977" y="286" width="172" height="74" rx="10" fill="#FFFFFF" stroke="#D3E2F8"/>
+  </g>
+  <text x="66" y="309" class="card-t">SettingsStore</text>
+  <text x="66" y="327" class="card-s">Token · 线路 · 翻译设置</text>
+  <text x="66" y="344" class="card-s">更新源 · 默认值兜底</text>
+  <text x="251" y="309" class="card-t">NetworkConfig</text>
+  <text x="251" y="327" class="card-s">远程配置 · 镜像与 IP</text>
+  <text x="251" y="344" class="card-s">测速排序 · 结果持久化</text>
+  <text x="436" y="309" class="card-t">GithubApi</text>
+  <text x="436" y="327" class="card-s">REST 封装 · 多线路执行</text>
+  <text x="436" y="344" class="card-s">5 分钟缓存 · 健康记忆</text>
+  <text x="621" y="309" class="card-t">DownloadStore</text>
+  <text x="621" y="327" class="card-s">任务队列 · 候选线路</text>
+  <text x="621" y="344" class="card-s">失败切换 · 状态与打开</text>
+  <text x="806" y="309" class="card-t">Translator</text>
+  <text x="806" y="327" class="card-s">语言检测 · 结构化分块</text>
+  <text x="806" y="344" class="card-s">多引擎 · 并行 · 缓存</text>
+  <text x="991" y="309" class="card-t">UpdateManager</text>
+  <text x="991" y="327" class="card-s">版本比较 · 双源回退</text>
+  <text x="991" y="344" class="card-s">启动与手动检查 · 弹窗</text>
+
+  <!-- 箭头 2 -->
+  <path d="M 600 376 L 600 400" stroke="#94A3B8" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="614" y="393" class="note">调用系统能力</text>
+
+  <!-- 系统能力层 -->
+  <rect x="36" y="406" width="1128" height="104" rx="16" fill="#F5F3FF" stroke="#DDD6FE"/>
+  <rect x="36" y="406" width="112" height="28" rx="14" fill="#7C3AED"/>
+  <text x="92" y="425" text-anchor="middle" class="band-tag">系统能力与存储</text>
+
+  <g filter="url(#shadow)">
+    <rect x="52" y="446" width="172" height="50" rx="10" fill="#FFFFFF" stroke="#E0D8F8"/>
+    <rect x="237" y="446" width="172" height="50" rx="10" fill="#FFFFFF" stroke="#E0D8F8"/>
+    <rect x="422" y="446" width="172" height="50" rx="10" fill="#FFFFFF" stroke="#E0D8F8"/>
+    <rect x="607" y="446" width="172" height="50" rx="10" fill="#FFFFFF" stroke="#E0D8F8"/>
+    <rect x="792" y="446" width="172" height="50" rx="10" fill="#FFFFFF" stroke="#E0D8F8"/>
+    <rect x="977" y="446" width="172" height="50" rx="10" fill="#FFFFFF" stroke="#E0D8F8"/>
+  </g>
+  <text x="66" y="467" class="card-t">OkHttp + 应用内 DNS</text>
+  <text x="66" y="484" class="card-s">只影响本 App 解析</text>
+  <text x="251" y="467" class="card-t">WebView + marked</text>
+  <text x="251" y="484" class="card-s">本地资产 · DOMPurify</text>
+  <text x="436" y="467" class="card-t">DownloadManager</text>
+  <text x="436" y="484" class="card-s">系统下载 · 通知与续传</text>
+  <text x="621" y="467" class="card-t">SharedPreferences</text>
+  <text x="621" y="484" class="card-s">设置 / 测速 / 任务记录</text>
+  <text x="806" y="467" class="card-t">应用私有目录</text>
+  <text x="806" y="484" class="card-s">translate_cache · 译文文件</text>
+  <text x="991" y="467" class="card-t">公共下载目录</text>
+  <text x="991" y="484" class="card-s">Download/星榜/…</text>
+
+  <!-- 箭头 3 -->
+  <path d="M 600 510 L 600 538" stroke="#94A3B8" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="614" y="530" class="note">HTTPS 请求</text>
+
+  <!-- 外部服务 -->
+  <rect x="36" y="546" width="1128" height="188" rx="16" fill="#FFF7ED" stroke="#FED7AA"/>
+  <rect x="36" y="546" width="88" height="28" rx="14" fill="#D97706"/>
+  <text x="80" y="565" text-anchor="middle" class="band-tag">外部服务</text>
+  <text x="1140" y="565" text-anchor="end" class="note">只访问公开资源；镜像 / 反代 / 翻译站可见请求 URL 与来源 IP</text>
+
+  <rect x="52" y="586" width="330" height="130" rx="12" fill="#FFFFFF" stroke="#F5D6B0"/>
+  <text x="68" y="611" class="ext-t">GitHub REST API</text>
+  <text x="68" y="632" class="ext-s">api.github.com · 榜单 / 搜索 / README</text>
+  <text x="68" y="651" class="ext-s">Release 列表 / 账号 / 仓库管理 / Star</text>
+  <text x="68" y="674" class="ext-s">直连（含优选 IP）或自定义 API 地址</text>
+  <text x="68" y="693" class="ext-s">带 Token 的请求默认可走 Token 反代兜底</text>
+
+  <rect x="398" y="586" width="360" height="130" rx="12" fill="#FFFFFF" stroke="#F5D6B0"/>
+  <text x="414" y="611" class="ext-t">加速线路与远程配置</text>
+  <text x="414" y="632" class="ext-s">下载镜像：gh-proxy 等前缀 / 模板</text>
+  <text x="414" y="651" class="ext-s">匿名 API 反代：仅公开只读 GET 使用</text>
+  <text x="414" y="674" class="ext-s">network-config.json：码云 → GitHub → jsDelivr</text>
+  <text x="414" y="693" class="ext-s">启动拉取并测速，改配置无需发版</text>
+
+  <rect x="774" y="586" width="374" height="130" rx="12" fill="#FFFFFF" stroke="#F5D6B0"/>
+  <text x="790" y="611" class="ext-t">Release 文件 / 码云 / 翻译接口</text>
+  <text x="790" y="632" class="ext-s">GitHub Release 资产与源码包（经镜像 / 直连）</text>
+  <text x="790" y="651" class="ext-s">码云 Release API 与 APK 下载（更新源）</text>
+  <text x="790" y="674" class="ext-s">翻译：自定义 OpenAI 兼容接口</text>
+  <text x="790" y="693" class="ext-s">兜底：Google 免费接口 → MyMemory</text>
+</svg>

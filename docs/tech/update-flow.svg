@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#64748B"/>
+    </marker>
+    <marker id="arrP" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#7C3AED"/>
+    </marker>
+    <filter id="sh" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="1" stdDeviation="1.5" flood-color="#101828" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+  <style>
+    text { font-family: 'Noto Sans CJK SC','PingFang SC','Microsoft YaHei',sans-serif; fill:#101828; }
+    .title { font-size: 28px; font-weight: 700; }
+    .sub { font-size: 13px; fill:#667085; }
+    .box-t { font-size: 13.5px; font-weight: 700; }
+    .body { font-size: 12px; fill:#344054; }
+    .small { font-size: 11px; fill:#667085; }
+    .panel-t { font-size: 14px; font-weight: 700; }
+  </style>
+
+  <rect x="0" y="0" width="1200" height="720" rx="20" fill="#FFFFFF"/>
+  <rect x="0.5" y="0.5" width="1199" height="719" rx="20" fill="none" stroke="#E4E7EC"/>
+  <text x="44" y="48" class="title">版本更新检查与双源发布链路</text>
+  <text x="44" y="72" class="sub">启动自动检查 + 设置手动检查；默认码云更新源，失败自动切换 GitHub；新版本经内置下载器获取并提示安装</text>
+
+  <!-- Row 1 -->
+  <rect x="36" y="92" width="1128" height="132" rx="16" fill="#F8FAFC" stroke="#E4E7EC"/>
+
+  <g filter="url(#sh)"><rect x="56" y="118" width="216" height="82" rx="11" fill="#FFFFFF" stroke="#DCE3EC"/></g>
+  <text x="72" y="142" class="box-t">触发检查</text>
+  <text x="72" y="161" class="body">① 每次启动 LaunchedEffect</text>
+  <text x="72" y="179" class="body">② 设置 → 关于 → 检查更新</text>
+
+  <path d="M 272 159 L 297 159" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="302" y="118" width="238" height="82" rx="11" fill="#FFFFFF" stroke="#DCE3EC"/></g>
+  <text x="318" y="142" class="box-t">UpdateManager.check()</text>
+  <text x="318" y="161" class="body">checking 防重入；manual 模式</text>
+  <text x="318" y="179" class="body">写入 lastCheckMessage</text>
+
+  <path d="M 540 159 L 565 159" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="570" y="118" width="292" height="82" rx="11" fill="#FFFFFF" stroke="#DCE3EC"/></g>
+  <text x="586" y="142" class="box-t">按更新源拉取并解析 Releases/latest</text>
+  <text x="586" y="161" class="body">码云 API（默认，无需令牌） ↔ GitHub API</text>
+  <text x="586" y="179" class="body">取 tag、标题、说明与首个 .apk 资产</text>
+
+  <path d="M 862 159 L 887 159" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="892" y="118" width="252" height="82" rx="11" fill="#FFFFFF" stroke="#DCE3EC"/></g>
+  <text x="908" y="142" class="box-t">版本比较</text>
+  <text x="908" y="161" class="body">latest 与 BuildConfig.VERSION_NAME</text>
+  <text x="908" y="179" class="body">按数字段逐段比较，忽略前缀 v</text>
+
+  <!-- 分支连接 -->
+  <path d="M 1018 200 L 1018 240" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+  <path d="M 980 222 L 980 236 L 696 236 L 696 252" fill="none" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#arrP)"/>
+  <text x="1028" y="228" class="small">不是新版本</text>
+  <text x="700" y="231" class="small" style="fill:#6D28D9">有新版本</text>
+
+  <!-- 否 -->
+  <rect x="892" y="244" width="252" height="74" rx="11" fill="#F0FDF4" stroke="#BBF7D0"/>
+  <text x="908" y="268" class="box-t" style="fill:#0B7A3B">否：已是最新</text>
+  <text x="908" y="287" class="body">启动检查：静默结束，不打扰</text>
+  <text x="908" y="304" class="body">手动检查：显示「已是最新版本 v…」</text>
+
+  <!-- 是 -->
+  <rect x="560" y="256" width="300" height="70" rx="11" fill="#F5F3FF" stroke="#DDD6FE"/>
+  <text x="576" y="280" class="box-t" style="fill:#5B21B6">pendingUpdate = UpdateInfo</text>
+  <text x="576" y="299" class="body">根界面订阅该状态，弹出更新提示</text>
+  <text x="576" y="315" class="body">手动模式同时更新设置页结果文案</text>
+
+  <path d="M 710 326 L 710 346" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="560" y="350" width="300" height="96" rx="11" fill="#FFFFFF" stroke="#DDD6FE"/></g>
+  <text x="576" y="374" class="box-t">AlertDialog：发现新版本 vX</text>
+  <text x="576" y="393" class="body">显示当前版本、来源与更新说明；</text>
+  <text x="576" y="411" class="body">「稍后」关闭并置空 pendingUpdate；</text>
+  <text x="576" y="429" class="body">「立即更新」进入下载链路 →</text>
+
+  <path d="M 860 398 L 883 398" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <rect x="888" y="350" width="256" height="96" rx="11" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="904" y="374" class="box-t" style="fill:#92400E">立即更新 → 内置下载器</text>
+  <text x="904" y="393" class="body">构造 PendingDownload(apk 资产)</text>
+  <text x="904" y="411" class="body">startDownload() 走权限检查后入队</text>
+  <text x="904" y="429" class="body">切换到「下载」页展示进度</text>
+
+  <path d="M 1016 446 L 1016 462" stroke="#64748B" stroke-width="1.8" marker-end="url(#arr)"/>
+
+  <g filter="url(#sh)"><rect x="888" y="466" width="256" height="84" rx="11" fill="#FFFFFF" stroke="#FDE68A"/></g>
+  <text x="904" y="490" class="box-t">DownloadStore / DownloadManager</text>
+  <text x="904" y="509" class="body">码云附件 directOnly（不拼镜像）；</text>
+  <text x="904" y="527" class="body">GitHub 资产走候选镜像与失败切换</text>
+  <text x="904" y="543" class="body">下载完成后点击任务唤起系统安装</text>
+
+  <!-- 左侧说明 -->
+  <rect x="56" y="256" width="468" height="150" rx="12" fill="#FFFFFF" stroke="#E4E7EC"/>
+  <text x="72" y="282" class="panel-t">状态与提示文案</text>
+  <text x="72" y="304" class="body">• 检查中：checking = true，设置页显示进度圈与「正在检查更新…」</text>
+  <text x="72" y="323" class="body">• 有新版：`发现新版本 v0.9.0 · 来源：码云`，同时弹窗提示</text>
+  <text x="72" y="342" class="body">• 无新版：`已是最新版本 v0.8.0 · 来源：码云`</text>
+  <text x="72" y="361" class="body">• 失败（仅手动）：`检查失败：网络连接失败，请检查网络或切换更新源`</text>
+  <text x="72" y="382" class="small">启动检查失败不弹窗、不写错误提示，避免无网络时打扰；切换更新源后清空旧结果。</text>
+
+  <rect x="56" y="420" width="468" height="130" rx="12" fill="#FFFFFF" stroke="#E4E7EC"/>
+  <text x="72" y="446" class="panel-t">维护者发布闭环（每次发版执行）</text>
+  <text x="72" y="468" class="body">1. 修改 versionCode / versionName 与 README、技术方案对应内容</text>
+  <text x="72" y="487" class="body">2. assembleRelease 生成 APK → 提交并推送 GitHub / 码云标签</text>
+  <text x="72" y="506" class="body">3. 两平台创建同名 Release，上传 APK 并校验 SHA-256 一致</text>
+  <text x="72" y="525" class="body">4. 旧版 App 启动检查 / 手动检查即可发现新版本并引导下载</text>
+  <text x="72" y="543" class="small">技术方案随功能变化直接改写正文，不按更新日志追加。</text>
+
+  <!-- 底部说明 -->
+  <rect x="36" y="588" width="1128" height="102" rx="16" fill="#FFFBEB" stroke="#FDE68A"/>
+  <text x="56" y="614" class="panel-t" style="fill:#92400E">双源回退与版本规则</text>
+  <text x="56" y="637" class="body">• 更新源在「设置 → 关于 → 版本」切换，默认码云（国内访问稳定）；主源失败（网络异常 / 限流 / 解析失败）自动尝试另一源，全部失败才报错。</text>
+  <text x="56" y="657" class="body">• 版本号按数字段比较：0.10.0 &gt; 0.9.0；tag 前缀 v 忽略；只读取公开 Release 信息，不要求登录，GitHub 源若已填写 Token 则附带以提高 API 配额。</text>
+  <text x="56" y="677" class="body">• 更新包不静默安装：必须由用户点击「立即更新」并经系统 DownloadManager 下载，安装动作始终由系统安装器确认。</text>
+</svg>
