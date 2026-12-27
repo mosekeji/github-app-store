@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,6 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,8 +28,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
@@ -53,16 +55,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -357,7 +365,7 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
             Text("下载 Release", fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.width(8.dp))
             Text(
-                "选择版本与文件",
+                "版本与更新日志",
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.82f)
             )
@@ -466,7 +474,16 @@ private fun ReleaseSheetContent(
     onDownload: (PendingDownload) -> Unit
 ) {
     val list = releases ?: emptyList()
-    var selectedTag by remember(list) { mutableStateOf(list.firstOrNull()?.tag) }
+    // 默认展开最新版本（列表第一条），其余版本折叠；可同时展开多个版本对比
+    val expandedTags = remember(list) {
+        mutableStateListOf<String>().also { tags ->
+            val first = list.firstOrNull()
+            if (first != null && !first.isBranchFallback) tags.add(first.tag)
+        }
+    }
+    var fullLogTag by remember(list) { mutableStateOf<String?>(null) }
+    val hasReleases = list.isNotEmpty() && !list.first().isBranchFallback
+    val maxListHeight = (LocalConfiguration.current.screenHeightDp * 0.62f).coerceIn(300f, 560f).dp
 
     Column(
         modifier = Modifier
@@ -475,14 +492,18 @@ private fun ReleaseSheetContent(
             .padding(bottom = 16.dp)
     ) {
         Text(
-            "选择下载文件",
+            "版本与更新日志",
             fontSize = 18.sp,
             fontWeight = FontWeight.ExtraBold,
             color = MaterialTheme.colorScheme.onSurface
         )
         Text(
-            repo.fullName,
-            fontSize = 12.sp,
+            text = if (hasReleases) {
+                "${repo.fullName} · ${list.size} 个发布版本 · 点软件名展开日志"
+            } else {
+                repo.fullName
+            },
+            fontSize = 11.5.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -493,7 +514,7 @@ private fun ReleaseSheetContent(
             loading -> Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(170.dp),
+                    .height(180.dp),
                 contentAlignment = Alignment.Center
             ) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
@@ -509,118 +530,265 @@ private fun ReleaseSheetContent(
 
             list.isEmpty() -> MessageState(emoji = "📦", title = "没有可下载文件")
 
-            else -> {
-                val rel = list.firstOrNull { it.tag == selectedTag } ?: list.first()
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(list, key = { _, r -> r.tag }) { index, r ->
-                        val selected = r.tag == rel.tag
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
-                                )
-                                .clickable { selectedTag = r.tag }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+            else -> LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = maxListHeight),
+                contentPadding = PaddingValues(bottom = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                itemsIndexed(list, key = { _, r -> "rel-${r.tag}" }) { index, rel ->
+                    val isLatest = index == 0 && !rel.prerelease && !rel.isBranchFallback
+                    ReleaseVersionCard(
+                        repo = repo,
+                        release = rel,
+                        isLatest = isLatest,
+                        expanded = rel.tag in expandedTags,
+                        showFullLog = fullLogTag == rel.tag,
+                        onToggle = {
+                            if (!expandedTags.remove(rel.tag)) expandedTags.add(rel.tag)
+                        },
+                        onToggleFullLog = {
+                            fullLogTag = if (fullLogTag == rel.tag) null else rel.tag
+                        },
+                        onDownload = { asset ->
+                            onDownload(
+                                PendingDownload(repo.owner, repo.name, rel.tag, asset.name, asset.size, asset.downloadUrl)
+                            )
+                        }
+                    )
+                }
+                item(key = "disclaimer") {
+                    Text(
+                        "文件来自第三方开源项目，请自行确认许可与安全性。下载后可在「下载」页查看进度。",
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReleaseVersionCard(
+    repo: Repo,
+    release: ReleaseInfo,
+    isLatest: Boolean,
+    expanded: Boolean,
+    showFullLog: Boolean,
+    onToggle: () -> Unit,
+    onToggleFullLog: () -> Unit,
+    onDownload: (ReleaseAsset) -> Unit
+) {
+    val notes = remember(release.notes) { ReleaseNotesParser.parse(release.notes) }
+    val recommended = remember(release) {
+        release.assets.maxByOrNull { it.downloadCount } ?: release.sourceAssets.firstOrNull()
+    }
+    var showSources by rememberSaveable(release.tag) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
+    val chevronAngle by animateFloatAsState(
+        targetValue = if (expanded) 180f else -90f,
+        label = "releaseChevron"
+    )
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape),
+        shape = shape,
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            1.dp,
+            if (expanded) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+            } else {
+                MaterialTheme.colorScheme.outline
+            }
+        ),
+        shadowElevation = if (expanded) 2.dp else 0.dp
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            // 卡片头：点软件名/版本名区域展开或收起日志；右侧独立按钮只负责下载推荐文件
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = repo.name,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (!release.isBranchFallback) {
+                            Spacer(Modifier.width(5.dp))
                             Text(
-                                text = r.tag,
-                                fontSize = 12.5.sp,
+                                text = release.tag,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(MaterialTheme.colorScheme.secondaryContainer)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp),
                                 maxLines = 1
                             )
-                            if (r.prerelease) {
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    "预发布",
-                                    fontSize = 9.5.sp,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            } else if (index == 0) {
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    "最新",
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f) else MaterialTheme.colorScheme.primary
-                                )
+                            when {
+                                isLatest -> {
+                                    Spacer(Modifier.width(4.dp))
+                                    PillTag(
+                                        text = "最新",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        background = MaterialTheme.colorScheme.primaryContainer
+                                    )
+                                }
+
+                                release.prerelease -> {
+                                    Spacer(Modifier.width(4.dp))
+                                    PillTag(text = "预发布", color = Color(0xFF92400E), background = Color(0xFFFEF3C7))
+                                }
                             }
                         }
                     }
-                }
-                Spacer(Modifier.height(10.dp))
-                if (rel.publishedAt != null) {
+                    Spacer(Modifier.height(3.dp))
                     Text(
-                        "发布于 ${formatDate(rel.publishedAt)}",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = versionMeta(release, notes),
+                        fontSize = 10.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.height(6.dp))
                 }
-                val topAssetId = rel.assets
-                    .filter { it.downloadCount > 0 }
-                    .maxByOrNull { it.downloadCount }
-                    ?.id
+                if (recommended != null) {
+                    Spacer(Modifier.width(6.dp))
+                    DownloadPillButton(
+                        compact = true,
+                        label = "下载 ${release.tag} 推荐文件",
+                        onClick = { onDownload(recommended) }
+                    )
+                }
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "收起该版本" else "展开该版本",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .rotate(chevronAngle)
+                )
+            }
 
-                LazyColumn(
+            if (expanded) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 420.dp),
-                    contentPadding = PaddingValues(bottom = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
                 ) {
-                    if (rel.isBranchFallback) {
-                        item(key = "branchnote") {
-                            Text(
-                                "该仓库还没有发布 Release，以下为默认分支源码包。",
-                                fontSize = 11.5.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(MaterialTheme.colorScheme.outlineVariant)
+                    )
+                    Spacer(Modifier.height(8.dp))
+
+                    when {
+                        release.isBranchFallback -> Text(
+                            "该仓库还没有发布 Release，以下为默认分支源码包。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        notes.hasContent -> {
+                            ReleaseNotesBox(notes = notes, showAll = showFullLog)
+                            if (notes.lineCount > NOTES_PREVIEW_LINES) {
+                                TextButton(
+                                    onClick = onToggleFullLog,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Text(
+                                        text = if (showFullLog) "收起日志" else "展开全部 ${notes.lineCount} 项",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
                         }
+
+                        else -> Text(
+                            "该版本未填写更新说明",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    items(rel.assets, key = { "asset-${it.id}-${it.name}" }) { asset ->
+
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "下载文件（${release.allAssets.size} 个）",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    val topAssetId = release.assets
+                        .filter { it.downloadCount > 0 }
+                        .maxByOrNull { it.downloadCount }
+                        ?.id
+
+                    release.assets.forEach { asset ->
                         AssetRow(
                             asset = asset,
                             recommended = topAssetId != null && asset.id == topAssetId,
-                            onClick = {
-                                onDownload(
-                                    PendingDownload(repo.owner, repo.name, rel.tag, asset.name, asset.size, asset.downloadUrl)
-                                )
-                            }
+                            onClick = { onDownload(asset) }
                         )
                     }
-                    if (rel.assets.isNotEmpty()) {
-                        item(key = "srclabel") {
+
+                    if (release.sourceAssets.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showSources = !showSources }
+                                .padding(horizontal = 2.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
-                                "源码包（自动生成）",
+                                text = "源码包（${release.sourceAssets.size} 个）",
+                                modifier = Modifier.weight(1f),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.ExpandMore,
+                                contentDescription = if (showSources) "收起源码包" else "展开源码包",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .size(16.dp)
+                                    .rotate(if (showSources) 0f else -90f)
                             )
                         }
-                    }
-                    items(rel.sourceAssets, key = { "src-${it.name}" }) { asset ->
-                        AssetRow(
-                            asset = asset,
-                            recommended = false,
-                            onClick = {
-                                onDownload(
-                                    PendingDownload(repo.owner, repo.name, rel.tag, asset.name, asset.size, asset.downloadUrl)
+                        if (showSources) {
+                            release.sourceAssets.forEach { asset ->
+                                AssetRow(
+                                    asset = asset,
+                                    recommended = false,
+                                    onClick = { onDownload(asset) }
                                 )
                             }
-                        )
-                    }
-                    item(key = "disclaimer") {
-                        Text(
-                            "文件来自第三方开源项目，请自行确认许可与安全性。下载后可在「下载」页查看进度。",
-                            fontSize = 10.5.sp,
-                            lineHeight = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
+                        }
                     }
                 }
             }
@@ -629,21 +797,114 @@ private fun ReleaseSheetContent(
 }
 
 @Composable
+private fun ReleaseNotesBox(notes: ReleaseNotes, showAll: Boolean) {
+    var remaining = if (showAll) Int.MAX_VALUE else NOTES_PREVIEW_LINES
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp)
+        ) {
+            notes.sections.forEach { section ->
+                if (remaining <= 0) return@forEach
+                val heading = section.heading
+                if (!heading.isNullOrBlank()) {
+                    Text(
+                        text = heading,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 1.dp)
+                    )
+                }
+                section.lines.forEach { line ->
+                    if (remaining <= 0) return@forEach
+                    Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+                        if (line.bullet) {
+                            Text(
+                                "•",
+                                fontSize = 11.5.sp,
+                                lineHeight = 17.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.width(9.dp)
+                            )
+                        }
+                        Text(
+                            text = line.text,
+                            fontSize = 11.5.sp,
+                            lineHeight = 17.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.82f)
+                        )
+                    }
+                    remaining--
+                }
+            }
+        }
+    }
+}
+
+private fun versionMeta(release: ReleaseInfo, notes: ReleaseNotes): String {
+    if (release.isBranchFallback) return "默认分支源码包"
+    val parts = ArrayList<String>(2)
+    val date = formatDate(release.publishedAt)
+    if (date.isNotBlank()) parts.add(date)
+    parts.add(if (notes.hasContent) "${notes.lineCount} 项更新" else "未填写更新说明")
+    return parts.joinToString(" · ")
+}
+
+@Composable
+private fun DownloadPillButton(compact: Boolean, label: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier = Modifier
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.primary)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = label }
+            .padding(
+                horizontal = if (compact) 10.dp else 12.dp,
+                vertical = if (compact) 6.dp else 7.dp
+            ),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Download,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(if (compact) 13.dp else 14.dp)
+        )
+        Spacer(Modifier.width(3.dp))
+        Text(
+            text = "下载",
+            fontSize = if (compact) 11.sp else 11.5.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onPrimary
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun AssetRow(asset: ReleaseAsset, recommended: Boolean, onClick: () -> Unit) {
     val shape = RoundedCornerShape(14.dp)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .clickable(onClick = onClick),
+            .padding(top = 8.dp)
+            .clip(shape),
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.85f))
     ) {
-        Row(Modifier.padding(11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(36.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(
                         if (asset.isSource) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.primaryContainer
@@ -657,11 +918,11 @@ private fun AssetRow(asset: ReleaseAsset, recommended: Boolean, onClick: () -> U
                     color = if (asset.isSource) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onPrimaryContainer
                 )
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     text = asset.name,
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
@@ -669,14 +930,17 @@ private fun AssetRow(asset: ReleaseAsset, recommended: Boolean, onClick: () -> U
                     lineHeight = 16.sp
                 )
                 Spacer(Modifier.height(4.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     if (!asset.isSource && asset.size > 0) {
                         Text(
-                            formatSize(asset.size),
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = formatSize(asset.size),
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterVertically)
                         )
-                        Spacer(Modifier.width(6.dp))
                     }
                     val platform = assetPlatform(asset.name)
                     if (platform != null) {
@@ -685,27 +949,35 @@ private fun AssetRow(asset: ReleaseAsset, recommended: Boolean, onClick: () -> U
                             color = MaterialTheme.colorScheme.secondary,
                             background = MaterialTheme.colorScheme.secondaryContainer
                         )
-                        Spacer(Modifier.width(6.dp))
                     }
                     if (recommended) {
-                        PillTag(text = "最受欢迎", color = Color(0xFF92400E), background = Color(0xFFFEF3C7))
-                        Spacer(Modifier.width(6.dp))
+                        PillTag(text = "推荐", color = Color(0xFF92400E), background = Color(0xFFFEF3C7))
                     }
                     if (!asset.isSource) {
                         if (asset.digest != null) {
-                            Text("SHA-256", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "SHA-256",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            )
                         } else {
-                            Text("无摘要", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = "无摘要",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            )
                         }
                     }
                 }
             }
-            Spacer(Modifier.width(6.dp))
-            Icon(
-                Icons.Filled.Download,
-                contentDescription = "下载",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
+            Spacer(Modifier.width(8.dp))
+            DownloadPillButton(
+                compact = true,
+                label = "下载 ${asset.name}",
+                onClick = onClick
             )
         }
     }
@@ -954,3 +1226,5 @@ private fun openBrowser(context: Context, url: String) {
         Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
     }
 }
+
+private const val NOTES_PREVIEW_LINES = 8

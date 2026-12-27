@@ -518,7 +518,8 @@ object GithubApi {
                     publishedAt = o.str("published_at") ?: o.str("created_at"),
                     prerelease = o.optBoolean("prerelease", false),
                     assets = assets,
-                    sourceAssets = source
+                    sourceAssets = source,
+                    notes = o.str("body").orEmpty()
                 )
             )
         }
@@ -547,6 +548,7 @@ object GithubApi {
                     prerelease = false,
                     assets = emptyList(),
                     sourceAssets = source,
+                    notes = "",
                     isBranchFallback = true
                 )
             )

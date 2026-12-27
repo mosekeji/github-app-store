@@ -61,6 +61,7 @@ data class ReleaseInfo(
     val prerelease: Boolean,
     val assets: List<ReleaseAsset>,
     val sourceAssets: List<ReleaseAsset>,
+    val notes: String = "",
     val isBranchFallback: Boolean = false
 ) {
     val allAssets: List<ReleaseAsset> get() = assets + sourceAssets

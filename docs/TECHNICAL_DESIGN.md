@@ -1,6 +1,6 @@
 # 星榜 · GitHub 应用商店 技术方案
 
-> **文档约定**：本文档描述 App 当前版本（`0.9.0`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
+> **文档约定**：本文档描述 App 当前版本（`0.10.0`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
 >
 > 文中原理示意图位于 `docs/tech/`，界面截图为真实界面（预置演示数据）位于 `docs/screenshots/`。
 
@@ -66,7 +66,7 @@
 | 榜单首页（周期条右侧为关注入口） | ![榜单首页](./screenshots/01-home.png) |
 | 分类浏览 | ![分类浏览](./screenshots/02-categories.png) |
 | 项目详情（分享 / 浏览器打开、Star 与关注并排） | ![项目详情](./screenshots/03-detail.png) |
-| Release 选择面板 | ![Release 选择](./screenshots/04-release-sheet.png) |
+| Release 版本与更新日志（版本手风琴） | ![Release 版本与更新日志](./screenshots/04-release-sheet.png) |
 | 我的与仓库管理 | ![我的](./screenshots/05-me.png) |
 | 设置 · 网络线路 | ![设置网络](./screenshots/06-settings-network.png) |
 | 设置 · 关于与更新 | ![设置关于](./screenshots/07-settings-about.png) |
@@ -112,7 +112,7 @@
    - 项目描述（根据汉化设置自动翻译后展示）；
    - 元信息行 `RepoMetaRow(showForks = false)`：语言色点 + 语言、Star 数（详情卡片不显示 Fork，为右侧两个按钮留出宽度）；
    - 右下角并排 **Star 按钮**（`StarButton`）与**关注按钮**（`FollowButton`），两者状态互相独立，可同时点亮；关注不依赖登录，Star 需要登录。
-3. **下载入口**：通栏绿色按钮“下载 Release · 选择版本与文件”，点击后展示 Release 底部弹层。
+3. **下载入口**：通栏绿色按钮“下载 Release · 版本与更新日志”，点击后展示版本手风琴弹层（见 3.4）。
 4. **README 区域**：`ReadmeWebView` 渲染 README；支持下拉刷新；翻译进行中在顶部显示进度条，完成后译文整体替换原文。
 
 #### 3.3.1 Star 按钮状态机
@@ -162,16 +162,23 @@
 - 读取失败显示错误文案与“重试”。
 - README WebView 细节见第 8 节。
 
-### 3.4 Release 选择与下载
+### 3.4 Release 版本、更新日志与下载
 
 - 点击“下载 Release”后调用 `GithubApi.getReleases(owner, name, defaultBranch)`：
-  - 请求 `/repos/{owner}/{name}/releases?per_page=10&page=1`，解析版本 tag、标题、发布时间、是否预发布、资产列表（名称、大小、下载地址、SHA-256 摘要、下载次数、内容类型）；
+  - 请求 `/repos/{owner}/{name}/releases?per_page=10&page=1`，解析版本 tag、标题、发布时间、是否预发布、更新说明（GitHub 的 `body` 字段 → `ReleaseInfo.notes`）、资产列表（名称、大小、下载地址、SHA-256 摘要、下载次数、内容类型）；
   - 每个版本额外附带两个生成的源码包资产：“Source code (zip)”“Source code (tar.gz)”，URL 指向 `https://github.com/{owner}/{name}/archive/refs/tags/{tag}.zip(.tar.gz)`；
   - 若仓库没有任何 Release，则回退为“默认分支源码”一条，提供 `archive/refs/heads/{branch}.zip(.tar.gz)`，保证始终有文件可下载。
-- 底部弹层（`ModalBottomSheet`）内：
-  - 版本切换（标签 chips，显示版本号、预发布标记、发布时间）；
-  - 资产列表：文件名、大小、下载次数、平台标签（APK / Windows / macOS / Linux / 源码等由文件名推断）与“推荐”标记；有摘要时展示 `SHA-256` 前缀或“无摘要”；
-  - 每个资产有下载按钮，点击构造 `PendingDownload(owner, repo, tag, fileName, size, url)` 交给 `MainActivity.startDownload()`。
+- 底部弹层（`ModalBottomSheet`）为**版本手风琴**：按发布时间倒序排列的版本卡片，弹层内用 `LazyColumn` 滚动，高度上限为屏幕高度的 62%（限制在 300–560dp）：
+  - 弹层标题“版本与更新日志”，副标题为 `{owner/name} · {N} 个发布版本 · 点软件名展开日志`（默认分支源码兜底时只显示 `owner/name`）；
+  - 每个版本是一张卡片：头部第一行是软件名（`repo.name`）+ 版本标签（`tag`，最新版本带“最新”标记、预发布带“预发布”标记），第二行是 `发布日期 · N 项更新`（没有更新说明时显示“未填写更新说明”）；右侧是独立的绿色「下载」按钮与展开箭头；
+  - **点软件名 / 卡片头区域**只负责展开或收起该版本：展开后依次显示更新日志框、`下载文件（N 个）`列表（文件名、大小、平台标签、推荐标记、`SHA-256` 或“无摘要”）与可折叠的“源码包（N 个）”；默认展开最新版本，可同时展开多个版本对比；
+  - **只有点击右侧独立的「下载」按钮才会下载**：卡片头的「下载」下载该版本的推荐文件（下载次数最多的资产，没有资产时取第一个源码包），展开后每个文件行右侧的「下载」下载对应文件；点文件名、卡片头区域不会触发下载；
+  - 点击任一「下载」都会构造 `PendingDownload(owner, repo, tag, fileName, size, url)` 交给 `MainActivity.startDownload()`，并关闭弹层。
+- **更新日志解析**（`ReleaseNotesParser`，`ReleaseNotes.kt`）：
+  - 数据来自 GitHub Release 的 `body` 字段，列表接口已返回该字段，不额外发请求；
+  - 轻量解析为 `NoteSection(heading, lines)`：识别 `#`–`######` 标题、无序 / 有序列表项与普通段落；去掉 HTML 注释、HTML 标签、图片与链接地址（保留链接文字），去掉 `**加粗**`、`__加粗__`、`*斜体*`、行内代码反引号与任务列表复选框，合并多余空白；
+  - 日志框默认最多显示前 8 行（`NOTES_PREVIEW_LINES`），超出时显示“展开全部 N 项 / 收起日志”；标题用主题主色，列表项带圆点；
+  - 该版本未填写说明时显示“该版本未填写更新说明”；仓库没有 Release、展示默认分支源码包时不显示日志区。
 - 弹层内加载失败显示错误与“重试”。
 
 ### 3.5 下载管理
@@ -226,7 +233,7 @@
    - “翻译接口地址（OpenAI 兼容）”（默认 `https://api.siliconflow.cn/v1`）、“API Key（可选）”、“模型名称”（默认 `Qwen/Qwen2.5-7B-Instruct`）与“测试翻译”按钮；
    - 翻译缓存条数与“清空缓存”按钮（清理内存与磁盘译文文件）。
 5. **关于**
-   - 版本行显示 `版本名 · MVP`（如 `0.9.0 · MVP`）；
+   - 版本行显示 `版本名 · MVP`（如 `0.10.0 · MVP`）；
    - “检查更新”行：展示 `UpdateManager.lastCheckMessage`（失败为红色），检查中显示进度圈；点击执行 `UpdateManager.check(manual = true)`；
    - “更新源” chips：**码云（推荐，默认）** / GitHub，切换后写入 `SettingsStore.updateSource` 并清空旧检查结果；
    - 说明文字说明更新包走内置下载器、更新源可切换。
@@ -252,7 +259,8 @@ app/src/main/
 │   ├── MainActivity.kt        # 单 Activity、导航框架、下载权限、更新弹窗
 │   ├── HomeScreen.kt          # 榜单、周期切换、分类筛选、搜索、关注入口与关注列表
 │   ├── CategoriesScreen.kt    # 18 个编辑分类网格
-│   ├── DetailScreen.kt        # 详情、分享按钮、Star 与关注按钮、Release 选择弹层、README/翻译状态
+│   ├── DetailScreen.kt        # 详情、分享按钮、Star 与关注按钮、版本手风琴下载弹层、README/翻译状态
+│   ├── ReleaseNotes.kt        # Release 更新说明（body）的轻量 Markdown 解析
 │   ├── DownloadsScreen.kt     # 下载任务列表与操作
 │   ├── MeScreen.kt            # 登录、我的仓库、新建/编辑/删除仓库、发布 Release
 │   ├── SettingsScreen.kt      # 五分区设置
@@ -274,7 +282,7 @@ app/src/main/
     └── xml/network_security_config.xml
 ```
 
-> 说明：Release 选择弹层的 UI 与详情页写在同一个 `DetailScreen.kt` 中，没有单独的源文件。
+> 说明：版本手风琴下载弹层的 UI 与详情页写在同一个 `DetailScreen.kt` 中；更新说明解析独立在 `ReleaseNotes.kt`。
 
 ---
 
@@ -622,7 +630,7 @@ app/src/main/
 1. 修改 `app/build.gradle.kts` 中的 `versionCode`（递增）与 `versionName`；
 2. 同步更新本文档中受影响的章节与 `README.md`（**直接改写正文，不追加更新日志式条目**），如有网络配置变化同步提交 `network-config.json`；
 3. `./gradlew assembleRelease` 生成 APK；
-4. 提交并推送代码，打同名标签（如 `v0.9.0`）到 GitHub 与码云；
+4. 提交并推送代码，打同名标签（如 `v0.10.0`）到 GitHub 与码云；
 5. 在两个平台创建同名 Release：GitHub 上传 `xingbang-v{版本}.apk`，码云上传 `GitHub应用商店-星榜-v{版本}.apk`，填写更新说明；
 6. 下载两处附件并校验 SHA-256 与本地 APK 一致；
 7. 旧版本 App 启动检查或手动检查即可发现新版本，弹窗引导用户经内置下载器更新。
@@ -738,7 +746,8 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
 | 下载队列、failover、重试、打开文件 | `DownloadStore.kt` / `DownloadsScreen.kt` |
 | README 渲染 | `MarkdownView.kt` |
 | 语言检测、翻译解析、引擎链、缓存 | `Translate.kt` |
-| 详情页、Star 按钮、Release 面板 | `DetailScreen.kt` |
+| 详情页、Star 按钮、版本手风琴下载弹层 | `DetailScreen.kt` |
+| Release 更新日志解析（ReleaseNotesParser） | `ReleaseNotes.kt` |
 | 账号登录、仓库管理、发布 Release | `MeScreen.kt` |
 | 关注存储、切换、快照 JSON、上限 | `FollowStore.kt` |
 | 榜单关注入口、关注列表、分享文本与分享 Intent | `HomeScreen.kt` / `DetailScreen.kt` |
