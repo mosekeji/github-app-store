@@ -646,7 +646,7 @@ app/src/main/
 2. 同步更新本文档中受影响的章节与 `README.md`（**直接改写正文，不追加更新日志式条目**），如有网络配置变化同步提交 `network-config.json`；
 3. `./gradlew assembleRelease` 生成 APK；
 4. 提交并推送代码，打同名标签（如 `v0.10.0`）到 GitHub 与码云；
-5. 在两个平台创建同名 Release：GitHub 与码云统一上传 `GitHub星榜-v{版本}.apk`，填写更新说明；
+5. 在两个平台创建同名 Release：GitHub 上传 `xingbang-v{版本}.apk`，码云上传 `GitHub星榜-v{版本}.apk`，填写更新说明；
 6. 下载两处附件并校验 SHA-256 与本地 APK 一致；
 7. 旧版本 App 启动检查或手动检查即可发现新版本，弹窗引导用户经内置下载器更新。
 
