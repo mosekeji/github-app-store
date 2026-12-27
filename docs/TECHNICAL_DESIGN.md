@@ -1,6 +1,6 @@
-# 星榜 · GitHub 应用商店 技术方案
+# GitHub 星榜 技术方案
 
-> **文档约定**：本文档描述 App 当前版本（`0.10.0`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
+> **文档约定**：本文档描述 App 当前版本（`0.11.0`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
 >
 > 文中原理示意图位于 `docs/tech/`，界面截图为真实界面（预置演示数据）位于 `docs/screenshots/`。
 
@@ -8,7 +8,7 @@
 
 ## 1. 产品定位与设计边界
 
-**星榜**是一个应用商店式的 Android GitHub 客户端：首页以榜单发现热门项目，按分类浏览，进入详情直接阅读 README，并可在应用内浏览 Release 资产、选择文件下载；同时支持项目汉化、项目打星、本地项目关注、项目分享、Token 登录后的仓库管理，以及应用自身的版本更新检查。
+**GitHub 星榜**是一个应用商店式的 Android GitHub 客户端：首页以榜单发现热门项目，按分类浏览，进入详情直接阅读 README，并可在应用内浏览 Release 资产、选择文件下载；同时支持项目汉化、项目打星、本地项目关注、项目分享、Token 登录后的仓库管理，以及应用自身的版本更新检查。
 
 ### 1.1 三条边界
 
@@ -36,7 +36,7 @@
 
 | 层 | 模块 | 职责 |
 | --- | --- | --- |
-| **表现层** | `MainActivity`、`HomeScreen`、`CategoriesScreen`、`DetailScreen`、`DownloadsScreen`、`MeScreen`、`SettingsScreen` | 单 Activity + Jetpack Compose（Material 3）；底部 5 个 Tab，详情页以覆盖层形式打开 |
+| **表现层** | `MainActivity`、`HomeScreen`、`FollowScreen`、`DetailScreen`、`DownloadsScreen`、`MeScreen`、`SettingsScreen` | 单 Activity + Jetpack Compose（Material 3）；底部 5 个 Tab，详情页以覆盖层形式打开 |
 | **状态/业务层** | `SettingsStore`、`FollowStore`、`NetworkConfig`、`GithubApi`、`DownloadStore`、`Translator` / `MarkdownTranslator`、`UpdateManager` | 全部为 Kotlin `object` 单例，用 Compose `mutableStateOf` / `mutableStateListOf` 暴露状态，界面读取即自动订阅 |
 | **系统能力层** | OkHttp（含应用内 DNS）、WebView、DownloadManager、SharedPreferences、应用私有目录、公共下载目录 | 只做本 App 内的事，不触碰系统全局网络配置 |
 | **外部服务** | GitHub REST API、公共加速镜像 / 匿名 API 反代、翻译引擎（自定义 OpenAI 兼容 / Google / MyMemory）、码云与 GitHub 的 Release 接口 | 只访问公开资源；镜像、反代、翻译站可见请求 URL 与来源 IP |
@@ -45,16 +45,15 @@
 
 - **单 Activity**：`MainActivity` 在 `onCreate` 中依次初始化 `SettingsStore`、`DownloadStore`、`FollowStore`、`NetworkConfig`、`Translator`，然后 `setContent { XingbangTheme { XingbangApp() } }`。
 - **全局状态**：各 `object` 内部的 `mutableStateOf` 字段在组合范围内被读取时自动触发重组；无 ViewModel、无依赖注入框架。
-- **启动并发任务**：`XingbangApp` 内三个 `LaunchedEffect(Unit)` 并行执行：
-  1. `NetworkConfig.refresh(context)`：拉取远程 `network-config.json`、并发测速下载镜像 / API 反代 / 候选 IP，并触发 `DownloadStore.failoverFailed(context)` 续上上次失败但仍有候选线路的下载任务。
+- **启动并发任务**：`XingbangApp` 内启动时并行执行：
+  1. `NetworkConfig.ensureFresh(context)`：测速缓存有效期内直接复用（只校验远端配置版本，版本变化才重测），过期或上次全失败才重新拉取 `network-config.json` 并测速；同时调用 `DownloadStore.failoverFailed(context)` 续上失败任务、`DownloadStore.resumeVerify(context)` 补做未完成的 SHA-256 校验。
   2. `UpdateManager.check(manual = false)`：启动时静默检查新版本，有新版本则通过 `pendingUpdate` 状态弹出提示框。
 
 ### 2.3 页面导航
 
-- 底部导航固定 5 项：**榜单 / 分类 / 下载 / 我的 / 设置**。
+- 底部导航固定 5 项：**榜单 / 关注 / 下载 / 我的 / 设置**。原「分类」Tab 已移除，分类筛选保留在首页顶部标签；「关注」Tab 选中态使用关注蓝 `#2563EB`，与卡片书签呼应。
 - `tab`、`selectedRepo`、`homeCategory`、`periodKey` 保存在 `MainActivity` 的可组合状态中；`tab`、`homeCategory`、`periodKey` 使用 `rememberSaveable` 以容忍配置变化与进程重建。
 - 点击项目卡片时设置 `selectedRepo`，界面全屏切换为 `DetailScreen`，底部导航隐藏；返回或再次点击调用 `onBack` 清空 `selectedRepo`。
-- “分类”页选中分类后写入 `homeCategory` 并切回“榜单”Tab，实现按分类筛选榜单。
 - 非榜单 Tab 按系统返回键先回到榜单（`BackHandler`），详情页返回键先关闭详情。
 
 ---
@@ -90,18 +89,23 @@
 - **刷新**：下拉刷新（`SwipeRefreshLayout`）会把 `force = true` 传给缓存读取，强制绕过 5 分钟内存缓存重新请求。
 - **列表项**：名次徽标（前 3 名高亮）、项目头像、`owner/name`（已关注项目在名称右侧显示蓝色书签角标）、描述（开启“列表描述翻译”时异步显示中文描述）、语言色点、Star 数与 Fork 数。
 - **长按关注**：`RepoCard` 使用 `combinedClickable`，长按触觉反馈并弹出 `DropdownMenu`，仅一项：未关注显示「关注项目」，已关注显示「取消关注」；操作后 Toast 反馈“已关注 / 已取消关注 {fullName}”。单击仍然进入详情。
-- **关注入口**：周期条同一行右侧为独立胶囊按钮「书签 + 关注 + 数量徽标」（蓝色强调色 `#2563EB`，与主题绿色周期条区分，避免被误认为第四种榜单周期）。点击后进入**关注列表**：
-  - 周期条仍显示但无选中项，关注按钮高亮；
-  - 下方标题「我的关注」与「N 个项目 · 保存在本机」，右侧「返回榜单」；
-  - 关注列表卡片不显示名次，卡片带已关注角标，长按菜单只显示「取消关注」；点击卡片照常进入详情；
-  - 空列表显示引导文案：“在榜单页长按项目卡片，或在项目详情页点击「关注」，就会出现在这里。关注只保存在本机，不需要登录 GitHub。”；
-  - 再次点击关注按钮、点击任一周期或“返回榜单”都会回到榜单；在关注状态下输入并提交搜索会退出关注视图，进入搜索结果。
+- **首页入口**：周期条（日榜 / 周榜 / 月榜）占满整行，不再放关注按钮；关注列表已移至底部第二个 Tab「关注」。
 - **状态文案**：首次加载显示骨架/加载态；空结果提示“没有搜索到相关项目”；出错显示错误信息与“重试”按钮。
 
-### 3.2 分类浏览
+### 3.2 分类标签与关注页
+
+**分类筛选**（首页顶部标签）：
 
 - `Catalog.categories` 定义 18 个编辑分类（AI、前端、后端、移动、DevOps、数据、安全、工具、游戏、音视频、硬件、设计、区块链、学习资源、系统编程、嵌入式、机器人、文档），每项包含 `slug`、中文名、GitHub `topic` 与 emoji。
-- 2 列网格卡片展示 emoji、名称与 topic 标签；点击后设置榜单分类并跳转首页。
+- 首页顶部横向标签行展示「全部 + 18 个分类」，点击即设置 `homeCategory` 并按 topic 重新拉取榜单；独立的分类页 `CategoriesScreen` 已删除，分类只保留这一处入口。
+
+**关注页**（底部第二个 Tab，由 `FollowScreen` 实现）：
+
+- 标题「关注」+ 数量角标，副标题「保存在本机 · 长按卡片可取消关注」；无关注时副标题为「保存在本机 · 不需要登录 GitHub」。
+- 列表直接读取 `FollowStore.items`（最新关注在前），不显示名次；卡片长按弹出「取消关注」，点击进入详情。
+- 卡片右下角显示「最近更新」：时间取 `pushedAt`，为空时回退 `updatedAt`；刚刚 / N 分钟前 / N 小时前 / N 天前，超过 30 天显示 `MM-dd`（跨年 `yyyy-MM-dd`）。关注列表是本机快照，时间反映关注时保存的数据，不额外发网络请求刷新。
+- 关注页卡片不再显示蓝色书签角标（页面本身即关注列表）。
+- 空状态：蓝色书签图标 +「还没有关注的项目」+「在榜单页长按项目卡片，或在项目详情页点击「关注」，就会出现在这里。」+「关注只保存在本机」。
 
 ### 3.3 项目详情
 
@@ -212,32 +216,30 @@
 
 ### 3.7 设置
 
-设置页按五个分区纵向排列：
+设置页按五个分区纵向排列，顶部有一行锚点标签（接口线路 / 下载线路 / 项目汉化 / 存储与下载 / 关于），点击平滑滚动到对应分区，滚动时根据位置高亮当前分区。每个分区标题由 28dp 图标块、15.5sp / 800 字重 / 字距 0.7 的主标题与 10.5sp 副标题组成；卡片内用左侧绿色竖条子标题再分层；大段说明折叠为一行「说明」行，点击展开 / 收起。
 
-1. **网络线路**
+1. **接口线路**（副标题「GitHub API · Token · 当前路由」）
+   - “当前线路”三条：API 直连（系统 DNS）、API 优选 IP 直连、匿名 API 反代，显示延迟或“不可用”。
    - “自定义 API 地址”：留空使用 `https://api.github.com`，可填兼容 GitHub REST 的反代地址；修改即时生效并按新地址重建候选线路。
    - “GitHub Token（可选）”：密码样式输入框，仅保存在本机；说明匿名限额（60 次/小时、搜索 10 次/分钟）与 Token 配额（5,000 次/小时、搜索 30 次/分钟）。
    - “直连失败时允许经加速线路转发 Token”开关：**默认开启**。关闭后带 Token 的请求只在直连 / 自定义 API 地址上执行，不再经公共反代转发。切换时清空 API 内存缓存。
-2. **自动加速线路**
-   - 展示 “N/M 条可用 · MM-dd HH:mm 更新 · 来源 xxx” 与“立即更新”按钮（手动触发 `NetworkConfig.refresh(context, manual = true)`）；
-   - 列表展示各下载镜像的实测延迟（可用为绿色，失败为红色），以及失败警告；
-   - “自动选择加速线路”开关（`mirrorsEnabled`）：关闭后下载选路跳过公共镜像，仅保留自定义加速地址与直连；
-   - 底部说明文字解释启动拉取 `network-config.json`、应用内 DNS、匿名反代的适用范围。
-3. **下载加速**
-   - “下载加速代理地址”输入框：支持前缀拼接，或 `{url}`（URL 编码）/ `{url_raw}`（原样）模板；只作用于 Release 文件下载；
-   - “测试”按钮调用 `AccelTester.test(accel)`，用 2KB 探测文件返回“可用 · N ms”或失败原因；
-   - “仅 Wi-Fi 下载”开关（`wifiOnly`）：开启后 `DownloadManager.Request.setAllowedOverMetered(false)`。
-4. **项目汉化**
-   - “自动翻译非中文项目”总开关（`translateEnabled`）；
-   - “翻译列表描述”（`translateListDesc`）；
-   - 引擎选择 chips：自动（推荐）/ Google 免费 / 自定义 API；
-   - “翻译接口地址（OpenAI 兼容）”（默认 `https://api.siliconflow.cn/v1`）、“API Key（可选）”、“模型名称”（默认 `Qwen/Qwen2.5-7B-Instruct`）与“测试翻译”按钮；
-   - 翻译缓存条数与“清空缓存”按钮（清理内存与磁盘译文文件）。
-5. **关于**
-   - 版本行显示 `版本名 · MVP`（如 `0.10.0 · MVP`）；
+   - 说明折叠：匿名限额、应用内 DNS 与 Token 反代规则。
+2. **下载线路**（副标题「下载镜像 · 测速 · 自定义代理」）
+   - “自动选择加速线路”开关（`mirrorsEnabled`）；下方状态行显示「N/M 条可用 · MM-dd HH:mm 更新 · 来源 xxx」与“立即更新”按钮（手动触发 `NetworkConfig.refresh(context, manual = true)`）。
+   - “下载镜像”列表：按实测速度排序，展示 host、延迟、吞吐（Mbps）与冷却状态；每行右侧「固定 / 使用中」可手动固定镜像。
+   - “下载加速代理地址（可选）”输入框：支持前缀、`#noproto`、`#release`、`#param` 与 `{url}` / `{url_raw}` 模板；只作用于 Release 文件下载；附带“测试加速地址”按钮调用 `AccelTester.test(accel)`。
+   - 说明折叠：启动拉取 `network-config.json`、测速缓存、冷却与自定义代理规则。
+3. **项目汉化**（副标题「README 与项目描述自动译为中文」）
+   - “自动翻译非中文项目”总开关（`translateEnabled`）；“列表描述也翻译”（`translateListDesc`）；
+   - 引擎 chips：自动（推荐）/ Google 免费 / 自定义 API；自定义或自动模式可填翻译接口地址、API Key、模型名称；“测试翻译”按钮；缓存条数与“清空缓存”。
+4. **存储与下载**（副标题「仅 Wi-Fi 下载 · 保存位置」）
+   - “仅 Wi-Fi 下载”开关（`wifiOnly`）：开启后 `DownloadManager.Request.setAllowedOverMetered(false)`；
+   - “保存位置”：`Download/星榜`。
+5. **关于**（副标题「版本 · 更新源与免责声明」）
+   - 版本行显示 `版本名 · GitHub 星榜`（如 `0.11.0 · GitHub 星榜`）；
    - “检查更新”行：展示 `UpdateManager.lastCheckMessage`（失败为红色），检查中显示进度圈；点击执行 `UpdateManager.check(manual = true)`；
    - “更新源” chips：**码云（推荐，默认）** / GitHub，切换后写入 `SettingsStore.updateSource` 并清空旧检查结果；
-   - 说明文字说明更新包走内置下载器、更新源可切换。
+   - 说明折叠：更新包下载方式与免责声明。
 
 ### 3.8 版本更新
 
@@ -258,14 +260,14 @@ app/src/main/
 │   └── purify.min.js          # HTML 净化（DOMPurify）
 ├── java/com/xingbang/app/
 │   ├── MainActivity.kt        # 单 Activity、导航框架、下载权限、更新弹窗
-│   ├── HomeScreen.kt          # 榜单、周期切换、分类筛选、搜索、关注入口与关注列表
-│   ├── CategoriesScreen.kt    # 18 个编辑分类网格
+│   ├── HomeScreen.kt          # 榜单、周期切换、顶部分类标签、搜索
+│   ├── FollowScreen.kt        # 底部关注 Tab：关注列表、空状态、最近更新时间
 │   ├── DetailScreen.kt        # 详情、分享按钮、Star 与关注按钮、版本手风琴下载弹层、README/翻译状态
 │   ├── ReleaseNotes.kt        # Release 更新说明（body）的轻量 Markdown 解析
 │   ├── DownloadsScreen.kt     # 下载任务列表与操作
 │   ├── MeScreen.kt            # 登录、我的仓库、新建/编辑/删除仓库、发布 Release
-│   ├── SettingsScreen.kt      # 五分区设置
-│   ├── Components.kt          # 通用组件：RepoCard（长按菜单/关注角标）、OwnerAvatar、RepoMetaRow、MessageState、翻译辅助
+│   ├── SettingsScreen.kt      # 五分区设置（锚点跳转、分组标题、折叠说明）
+│   ├── Components.kt          # 通用组件：RepoCard（长按菜单/关注角标/更新时间）、OwnerAvatar、RepoMetaRow、MessageState、翻译辅助
 │   ├── Avatars.kt             # 头像加载（LruCache + 失败短缓存）
 │   ├── Theme.kt               # 浅色/深色 Material 3 配色
 │   ├── Models.kt              # 数据模型与 Catalog（周期、分类）
@@ -306,6 +308,7 @@ app/src/main/
 | `translate_model` | `translateModel` | `Qwen/Qwen2.5-7B-Instruct` | 翻译模型名 |
 | `token_via_mirror` | `tokenViaMirror` | `true` | 直连失败时是否允许 Token 经加速线路转发 |
 | `update_source` | `updateSource` | `"gitee"` | 更新源，仅接受 `gitee` / `github` |
+| `pinned_mirror` | `pinnedMirror` | `""` | 手动固定的下载镜像前缀；为空时自动选最快 |
 
 所有字段通过对应 `updateXxx()` 方法同步更新内存状态并 `apply()` 落盘；对 `update_source`、`updateSource` 做白名单校验，非法值回退到 `gitee`。
 
@@ -313,9 +316,9 @@ app/src/main/
 
 | 存储 | 位置 / 键 | 内容 |
 | --- | --- | --- |
-| 下载任务 | `xingbang_downloads` / `tasks` | 任务 JSON 数组（`id`、`owner`、`repo`、`tag`、`fileName`、`size`、`url`、`relativePath`、`createdAt`、`candidates`、`attempt`） |
+| 下载任务 | `xingbang_downloads` / `tasks` | 任务 JSON 数组（`id`、`owner`、`repo`、`tag`、`fileName`、`size`、`url`、`sha256`、`relativePath`、`createdAt`、`candidates`、`attempt`） |
 | 项目关注 | `xingbang_follows` / `items` | `Repo` 快照 JSON 数组（最新关注在前，最多 200 条；字段同 `Repo`，缺失字段回退默认值，无法解析的记录忽略） |
-| 网络测速结果 | `NetworkConfig` 内部 SharedPreferences | 镜像列表与排序、API 反代列表与排序、候选 IP 与排序、API 延迟、更新时间、来源、配置版本 |
+| 网络测速结果 | `NetworkConfig` 内部 SharedPreferences | 镜像列表与排序、镜像吞吐 `spd`、镜像失败计数与冷却时间、API 反代列表与排序、候选 IP 与排序、API 延迟、更新时间、来源、配置版本、网络标识（切换 Wi-Fi / 移动网络后缓存失效） |
 | 翻译缓存 | 内存 `LinkedHashMap`（LRU 1200 条）+ `filesDir/translate_cache/`（SHA-1 文件名，最多 900 个） | 文本 → 译文 |
 | API 响应缓存 | 进程内存 | 榜单、搜索、README 等，TTL 5 分钟 |
 | 下载文件 | `Download/星榜/<owner>/<repo>/<tag>/<fileName>` | 公共下载目录 |
@@ -366,39 +369,48 @@ app/src/main/
 
 ### 6.3 远程配置与启动探测
 
-`NetworkConfig` 负责“配置 + 测速 + 排序”，在 `MainActivity` 启动时自动执行，也可在设置页手动“立即更新”。
+`NetworkConfig` 负责“配置 + 测速 + 排序”，在 `MainActivity` 启动时通过 `ensureFresh(context)` 自动执行，也可在设置页手动“立即更新”。
 
 1. **拉取远程配置**：并发请求以下三处，取最先成功且合法的一份：
    - `https://gitee.com/mstf/github-app-store/raw/main/network-config.json`
    - `https://raw.githubusercontent.com/mosekeji/github-app-store/main/network-config.json`
    - `https://cdn.jsdelivr.net/gh/mosekeji/github-app-store@main/network-config.json`
 
-   配置格式（仓库根目录 `network-config.json`）：
+   配置格式（仓库根目录 `network-config.json`，version 3）：
 
    ```json
    {
-     "version": 2,
-     "mirrors": ["https://gh-proxy.com/", "..."],
+     "version": 3,
+     "mirrors": [
+       "https://gh-proxy.org/",
+       { "base": "https://github.chenc.dev/", "type": "noproto" }
+     ],
      "api_mirrors": ["https://gh-proxy.org/", "..."],
      "api_ips": ["20.205.243.168", "..."],
      "note": "说明文字"
    }
    ```
 
-   校验规则：响应体不超过 64KB；`mirrors` / `api_mirrors` 每项必须以 `https://` 开头且长度不超过 200；`api_ips` 必须匹配 IPv4 字面量；分别最多取 12 个下载镜像、6 个 API 反代、16 个候选 IP。任一字段缺失时回退到上次成功结果，再回退到内置默认列表。
+   校验规则：响应体不超过 64KB；`mirrors` 每项支持字符串前缀或对象 `{"base","type":"release|param|noproto"}`（旧版本忽略对象项）；`api_mirrors` 每项必须以 `https://` 开头且长度不超过 200；`api_ips` 必须匹配 IPv4 字面量；最多合并 16 个下载镜像、6 个 API 反代、16 个候选 IP。任一字段缺失时回退到上次成功结果，再回退到内置默认列表（8 个下载镜像）。
 
-2. **四路并发测速**（全部在 IO 线程，短超时）：
-   - **下载镜像**：带 `Range: bytes=0-2047` 请求 `https://raw.githubusercontent.com/github/gitignore/main/README.md` 经镜像拼接后的地址，返回 2xx 且有内容即可用，记录耗时；
+2. **缓存与重测策略**：
+   - 测速结果 TTL：完整成功 6 小时，降级（部分失败）15 分钟；`ensureFresh` 发现缓存新鲜时只在后台拉取远端配置比对 `version`，版本未变直接复用缓存，不再测速；
+   - 网络标识变化（Wi-Fi ↔ 移动网络）使缓存立即失效；`markDirectBlocked()`（直连 TLS 失败）会通过 60 秒节流的 `requestAutoRefresh()` 触发后台重测；
+   - 全部失败时保留上一次可用结果，不把线路清空。
+
+3. **四路并发测速**（全部在 IO 线程，短超时）：
+   - **下载镜像延迟**：带 `Range: bytes=0-2047` 请求同一仓库的原始文件经镜像拼接后的地址，返回 2xx 且有内容即可用，记录耗时；
+   - **下载镜像吞吐**：对延迟前 4 名（`SPEED_CANDIDATES = 4`）用 `Range: bytes=0-262143` 实测最多 256KB，依次读取数据块，达到 256KB，或已读 ≥64KB 且耗时 ≥250ms，或达到 2s 即停止；读到的字节数 <16KB 时吞吐记 -1。计费网络（`isActiveNetworkMetered`）或省流量模式（`DataSaverMode`）下跳过吞吐，只测延迟；
    - **API 反代**：`GET {prefix}https://api.github.com/rate_limit`（8KB 超时保护），要求 200、响应体含 `"rate"` 且长度合理，剔除“能连但指向错误站点”的线路；
    - **候选 IP**：为每个 IP 建立专用短超时 `OkHttpClient`，指定 `InetAddress` 直连但主机名仍为 `api.github.com`，请求 `/meta`，要求 200 且包含 GitHub meta 特征字段，避免把“能握手但返回错误内容”的假边缘 IP 选入；
    - **API 直连**：按当前自定义地址 / 规范化地址请求 `/rate_limit`（如填写了 Token 则携带），记录延迟到 `apiLatencyMs`（失败为 `-1`）。
 
-3. **结果保存与排序**：
-   - `downloadMirrors()`：可用镜像按延迟升序，其后是失败的镜像；下载选路只使用可用部分；
-   - `apiMirrorOrder()`：可用反代按延迟升序，其后是其余反代；
-   - `apiIpOrder() / apiIpCandidates()`：可用 IP 在前，其余候选在后；
-   - 每次成功后持久化到 SharedPreferences，下次启动先加载缓存，再刷新；
-   - 若全部下载镜像不可用则给出 warning “所有下载加速线路均不可用，文件将直连 GitHub 下载”；若 API 直连与所有反代均不可用则提示检查网络。
+4. **结果保存与排序**：
+   - `downloadMirrors()`：手动固定镜像优先 → 有实测吞吐的按 Mbps 降序 → 延迟升序 → 冷却中 → 失败 → 未测速；
+   - 镜像健康：`reportMirrorFailure(url)` 累计连续失败次数，连续 2 次进入 30 分钟冷却；`reportMirrorSuccess(url)` 成功后清零失败计数并解除冷却；冷却中的镜像排到末尾但仍会重试；
+   - `apiMirrorOrder()`：可用反代按延迟升序，其后是其余反代；`apiIpOrder() / apiIpCandidates()`：可用 IP 在前，其余候选在后；
+   - 每次成功后持久化到 SharedPreferences，下次启动先加载缓存，再按 TTL 决定是否刷新；
+   - 若全部下载镜像不可用则给出 warning；若 API 直连与所有反代均不可用则提示检查网络。
 
 客户端超时：普通配置请求 connect 5s / read 7s / call 9s；探测客户端 connect 4s（读超时 5s 左右），单个探测失败不会阻塞整体刷新。刷新过程用 `updating` 状态防止重入。
 
@@ -435,8 +447,8 @@ app/src/main/
 
 ### 7.1 数据模型
 
-- `PendingDownload(owner, repo, tag, fileName, size, url, directOnly)`：一次下载请求的输入；`directOnly = true` 时只使用原始 URL（用于码云 Release 附件，避免被公共镜像错误处理）。
-- `DownloadTask(id, owner, repo, tag, fileName, size, url, relPath, createdAt, candidates, attempt)`：已入队任务，`id` 为系统 DownloadManager 返回的任务 ID，`attempt` 为当前使用的候选线路下标。
+- `PendingDownload(owner, repo, tag, fileName, size, url, sha256, directOnly)`：一次下载请求的输入；`sha256` 为 Release 资产 `digest` 去掉 `sha256:` 前缀后的 64 位小写十六进制（没有摘要时为 null）；`directOnly = true` 时只使用原始 URL（用于码云 Release 附件，避免被公共镜像错误处理）。
+- `DownloadTask(id, owner, repo, tag, fileName, size, url, sha256, relPath, createdAt, candidates, attempt, verify)`：已入队任务，`id` 为系统 DownloadManager 返回的任务 ID，`attempt` 为当前使用的候选线路下标，`verify` 为校验状态（null / ok / fail / skip）。
 - `DownloadStatus(state, downloaded, total, reason)`：从 DownloadManager 查询到的瞬时状态。
 
 ### 7.2 候选下载地址
@@ -447,7 +459,7 @@ app/src/main/
 2. 若 `mirrorsEnabled` 为真，按 `NetworkConfig.downloadMirrors()` 的测速顺序追加每个镜像生成的地址；
 3. 最后追加原始 GitHub URL 作为**永远保底**的直连线路。
 
-去重后最多保留 `MAX_CANDIDATES = 8` 条。`directOnly` 任务只取 `listOf(url)`。
+去重后最多保留 `MAX_CANDIDATES - 1` 条镜像/加速候选并**始终保留原始直连 URL 作为最后一条**，避免直连保底被截断。`directOnly` 任务只取 `listOf(url)`。
 
 ### 7.3 入队与系统下载
 
@@ -467,7 +479,9 @@ app/src/main/
   - 换线路后**从头下载**（不使用 Range 续传），卡片上的线路标识更新；
   - 返回 `true` 表示已重新入队。
 - **手动重试** `retry(context, task)`：用 `candidateUrls(task.url)` 重新生成候选（以当前设置中的首选线路为准），从第 0 条重新入队，替换旧任务记录。
+- **镜像健康反馈**：自动切换线路时调用 `NetworkConfig.reportMirrorFailure(task.url)`；下载成功时调用 `reportMirrorSuccess(url)` 清零失败计数。候选耗尽时触发网络配置异步重测。
 - **启动补续** `failoverFailed(context)`：App 启动时扫描持久化的任务，对仍处于失败状态且还有候选线路的任务自动执行一次 `failover`，让上次退出前失败的下载继续尝试。
+- **SHA-256 校验**：完成的任务若带 `sha256` 且尚未校验，`requestVerify` 在后台计算下载文件哈希（优先 `openDownloadedFile`，失败回退 content URI），主线程写回 `verify`；`resumeVerify(context)` 在启动时补做未完成任务。卡片显示“SHA-256 校验通过 / 校验失败…建议重试 / 无法读取文件，未校验 / 正在校验…”。
 - **取消** `remove(context, id)`：从系统 DownloadManager 移除任务并删除本地记录；对于已完成任务，删除记录与删除文件由界面区分（`removeRecord(id)` 仅删本地记录，不删除已下载文件）。
 - **持久化**：每次任务入队、切换、移除后把 `tasks` 序列化为 JSON 写回 `xingbang_downloads`；启动时 `load()` 恢复，忽略损坏记录。
 
@@ -632,7 +646,7 @@ app/src/main/
 2. 同步更新本文档中受影响的章节与 `README.md`（**直接改写正文，不追加更新日志式条目**），如有网络配置变化同步提交 `network-config.json`；
 3. `./gradlew assembleRelease` 生成 APK；
 4. 提交并推送代码，打同名标签（如 `v0.10.0`）到 GitHub 与码云；
-5. 在两个平台创建同名 Release：GitHub 上传 `xingbang-v{版本}.apk`，码云上传 `GitHub应用商店-星榜-v{版本}.apk`，填写更新说明；
+5. 在两个平台创建同名 Release：GitHub 与码云统一上传 `GitHub星榜-v{版本}.apk`，填写更新说明；
 6. 下载两处附件并校验 SHA-256 与本地 APK 一致；
 7. 旧版本 App 启动检查或手动检查即可发现新版本，弹窗引导用户经内置下载器更新。
 

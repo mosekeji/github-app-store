@@ -18,10 +18,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -147,9 +148,21 @@ private fun XingbangApp() {
                     NavigationBarItem(
                         selected = tab == 1,
                         onClick = { tab = 1 },
-                        icon = { Icon(Icons.Filled.GridView, contentDescription = "分类") },
-                        label = { Text("分类", fontSize = 11.sp) },
-                        colors = itemColors
+                        icon = {
+                            Icon(
+                                Icons.Filled.Bookmark,
+                                contentDescription = "关注",
+                                modifier = Modifier.size(22.dp)
+                            )
+                        },
+                        label = { Text("关注", fontSize = 11.sp) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = FollowBlue,
+                            selectedTextColor = FollowBlue,
+                            indicatorColor = FollowBlue.copy(alpha = 0.12f),
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     )
                     NavigationBarItem(
                         selected = tab == 2,
@@ -197,10 +210,7 @@ private fun XingbangApp() {
                         onPeriodChange = { periodKey = it },
                         onOpenRepo = { selectedRepo = it }
                     )
-                    1 -> CategoriesScreen(onSelect = { category ->
-                        homeCategory = category.slug
-                        tab = 0
-                    })
+                    1 -> FollowScreen(onOpenRepo = { selectedRepo = it })
                     2 -> DownloadsScreen()
                     3 -> MeScreen(onOpenRepo = { selectedRepo = it })
                     else -> SettingsScreen()

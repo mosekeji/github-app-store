@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -89,6 +90,32 @@ fun formatDate(iso: String?): String {
     if (iso.isNullOrBlank()) return ""
     val m = Regex("(\\d{4}-\\d{2}-\\d{2})").find(iso)
     return m?.groupValues?.get(1) ?: iso.take(10)
+}
+
+/** 关注列表的「最近更新」：刚刚 / N 分钟前 / N 小时前 / N 天前 / 超过 30 天显示日期。 */
+fun formatRepoUpdate(iso: String?): String? {
+    if (iso.isNullOrBlank()) return null
+    val millis = runCatching {
+        java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli()
+    }.getOrElse {
+        runCatching { java.time.Instant.parse(iso).toEpochMilli() }.getOrNull()
+    } ?: return null
+    val diff = System.currentTimeMillis() - millis
+    if (diff < 60_000L) return "刚刚"
+    val minutes = diff / 60_000L
+    if (minutes < 60L) return "${minutes} 分钟前"
+    val hours = minutes / 60L
+    if (hours < 24L) return "${hours} 小时前"
+    val days = hours / 24L
+    if (days <= 30L) return "${days} 天前"
+    val cal = java.util.Calendar.getInstance()
+    cal.timeInMillis = millis
+    val now = java.util.Calendar.getInstance()
+    return if (cal.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR)) {
+        String.format(Locale.US, "%02d-%02d", cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH))
+    } else {
+        String.format(Locale.US, "%04d-%02d-%02d", cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH))
+    }
 }
 
 fun languageColor(language: String?): Color = when (language?.lowercase()) {
@@ -165,6 +192,8 @@ fun RepoCard(
     rank: Int?,
     modifier: Modifier = Modifier,
     followed: Boolean = false,
+    showFollowBadge: Boolean = true,
+    showUpdateTime: Boolean = false,
     onToggleFollow: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
@@ -214,7 +243,7 @@ fun RepoCard(
                             overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        if (followed) {
+                        if (followed && showFollowBadge) {
                             Spacer(Modifier.width(6.dp))
                             Box(
                                 modifier = Modifier
@@ -250,6 +279,31 @@ fun RepoCard(
                     }
                     Spacer(Modifier.height(7.dp))
                     RepoMetaRow(repo)
+                    if (showUpdateTime) {
+                        val updated = formatRepoUpdate(repo.pushedAt ?: repo.updatedAt)
+                        if (updated != null) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Schedule,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "最近更新 $updated",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
