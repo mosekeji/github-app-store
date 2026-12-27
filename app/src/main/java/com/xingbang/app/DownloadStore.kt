@@ -96,13 +96,37 @@ object DownloadStore {
         prefs.edit().putString(KEY_TASKS, arr.toString()).apply()
     }
 
+    /**
+     * 拼接镜像下载地址，支持多类公益镜像的写法：
+     * - `https://mirror/` 前缀：mirror/https://github.com/owner/repo/...
+     * - `https://mirror/#noproto` 去掉协议的路径：mirror/github.com/owner/repo/...
+     * - `https://mirror/#release` release 短路径：mirror/owner/repo/tag/file
+     * - `https://mirror/#param` 参数式：mirror/?url=<encoded>
+     * - 含 `{url}` / `{url_raw}` 的模板
+     */
     fun buildAccelUrl(original: String, accel: String): String {
-        val a = accel.trim()
-        if (a.isEmpty()) return original
+        val raw = accel.trim()
+        if (raw.isEmpty()) return original
         return when {
-            a.contains("{url_raw}") -> a.replace("{url_raw}", original)
-            a.contains("{url}") -> a.replace("{url}", URLEncoder.encode(original, "UTF-8"))
-            else -> a.trimEnd('/') + "/" + original
+            raw.contains("{url_raw}") -> raw.replace("{url_raw}", original)
+            raw.contains("{url}") -> raw.replace("{url}", URLEncoder.encode(original, "UTF-8"))
+            raw.endsWith("#noproto") -> {
+                val path = original.removePrefix("https://").removePrefix("http://")
+                raw.removeSuffix("#noproto").trimEnd('/') + "/" + path
+            }
+            raw.endsWith("#release") -> {
+                val path = original
+                    .removePrefix("https://github.com/")
+                    .removePrefix("http://github.com/")
+                    .replace("releases/download/", "")
+                raw.removeSuffix("#release").trimEnd('/') + "/" + path
+            }
+            raw.endsWith("#param") -> {
+                val base = raw.removeSuffix("#param").trimEnd('/')
+                val sep = if (base.contains("?")) "&" else "?"
+                base + sep + "url=" + URLEncoder.encode(original, "UTF-8")
+            }
+            else -> raw.trimEnd('/') + "/" + original
         }
     }
 
@@ -119,8 +143,9 @@ object DownloadStore {
                 if (prefix.isNotBlank() && prefix.trim() != custom) out.add(buildAccelUrl(original, prefix))
             }
         }
-        out.add(original)
-        return out.distinct().take(MAX_CANDIDATES)
+        // 镜像再多也必须给直连留一个位置：先取前 N-1 条线路，再把直连放到末尾。
+        val viaMirror = out.distinct().take(MAX_CANDIDATES - 1)
+        return (viaMirror + original).distinct()
     }
 
     private fun sanitizeSegment(value: String): String =
@@ -191,6 +216,9 @@ object DownloadStore {
     fun failover(context: Context, task: DownloadTask): Boolean {
         val index = tasks.indexOfFirst { it.id == task.id }
         if (index < 0) return false
+        // 记下当前线路失败，连续失败的镜像会短暂冷却并排到候选末尾。
+        val failedUrl = task.candidates.getOrNull(task.attempt) ?: task.url
+        NetworkConfig.reportMirrorFailure(failedUrl)
         var next = task.attempt + 1
         if (next >= task.candidates.size) {
             NetworkConfig.requestAutoRefresh()
@@ -363,7 +391,9 @@ data class DownloadStatus(
 )
 
 object AccelTester {
-    private const val PROBE = "https://raw.githubusercontent.com/github/gitignore/main/README.md"
+    /** 与 App 实际下载一致的 release 资产（走 github.com → 302 objects.githubusercontent.com 链路）。 */
+    private const val PROBE =
+        "https://github.com/mosekeji/github-app-store/releases/download/v0.10.0/xingbang-v0.10.0.apk"
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)

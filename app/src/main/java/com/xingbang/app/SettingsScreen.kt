@@ -211,28 +211,66 @@ fun SettingsScreen() {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
+                val pinned = SettingsStore.pinnedMirror
+                val health = NetworkConfig.mirrorHealthSnapshot()
+                val now = System.currentTimeMillis()
+                Text(
+                    "点右侧「固定」优先使用该镜像；不固定则自动选最快的。连续失败 2 次的镜像会冷却 30 分钟。",
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 4.dp)
+                )
                 ranked
                     .sortedWith(compareBy({ !it.ok }, { if (it.ok) it.latencyMs else Long.MAX_VALUE }))
-                    .take(5)
                     .forEach { probe ->
+                        val host = probe.prefix.substringBefore('#').toHttpUrlOrNull()?.host ?: probe.prefix
+                        val h = health[probe.prefix]
+                        val cooling = h != null && h.until > now
+                        val isPinned = pinned == probe.prefix
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 3.dp),
+                                .padding(vertical = 1.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = probe.prefix.toHttpUrlOrNull()?.host ?: probe.prefix,
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1
-                            )
-                            Text(
-                                text = if (probe.ok) "${probe.latencyMs} ms" else "不可用",
-                                fontSize = 11.5.sp,
-                                color = if (probe.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = host,
+                                    fontSize = 12.sp,
+                                    color = if (probe.ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = buildString {
+                                        if (probe.ok) {
+                                            append("${probe.latencyMs} ms")
+                                            if (probe.speedMbps > 0) {
+                                                append(" · ")
+                                                append(String.format(Locale.US, "%.1f", probe.speedMbps))
+                                                append(" Mbps")
+                                            }
+                                            if (cooling) append(" · 连续失败 ${h?.fails ?: 0} 次，冷却中")
+                                        } else {
+                                            append("不可用")
+                                        }
+                                    },
+                                    fontSize = 10.5.sp,
+                                    color = if (!probe.ok || cooling) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    SettingsStore.updatePinnedMirror(if (isPinned) "" else probe.prefix)
+                                },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    if (isPinned) "使用中" else "固定",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (isPinned) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
                         }
                     }
             }
@@ -286,7 +324,7 @@ fun SettingsScreen() {
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        "按测速结果选最快，失败自动切下一条",
+                        "先测延迟，再对前几名实测下载速度；失败自动切下一条，也可在上面固定某个镜像",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -298,7 +336,7 @@ fun SettingsScreen() {
             }
         }
         Text(
-            "启动时并发拉取 network-config.json（码云 / GitHub / jsDelivr 任一可用即可），同时测速下载镜像、API 候选 IP 和公共 API 反代；远程配置可随时热更新、不用发版。API 请求优先用测速选出的可用 IP 直连（只在本 App 内解析，不改系统 DNS、不装证书）；填写 Token 后首页、搜索、README 等公开只读请求在直连失败时仍会自动切到匿名公共反代（不携带 Token）。带 Token 的账号/管理请求优先直连或自定义 API 地址，默认允许在直连失败时经公共加速线路转发（可在上方关闭）。",
+            "启动时并发拉取 network-config.json（码云 / GitHub / jsDelivr 任一可用即可），同时测速下载镜像、API 候选 IP 和公共 API 反代；远程配置可随时热更新、不用发版。下载镜像先用 2KB 探测延迟，再对前几名用 Range 实测 256KB 吞吐（计费网络与省流量模式下跳过吞吐，只测延迟）；测速结果缓存复用，远端配置 version 变化时自动重测。镜像连续失败 2 次冷却 30 分钟，冷却期间排到末尾但仍会重试。API 请求优先用测速选出的可用 IP 直连（只在本 App 内解析，不改系统 DNS、不装证书）；填写 Token 后首页、搜索、README 等公开只读请求在直连失败时仍会自动切到匿名公共反代（不携带 Token）。带 Token 的账号/管理请求优先直连或自定义 API 地址，默认允许在直连失败时经公共加速线路转发（可在上方关闭）。",
             fontSize = 11.sp,
             lineHeight = 16.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -318,7 +356,7 @@ fun SettingsScreen() {
                 label = { Text("下载加速代理地址") },
                 placeholder = { Text("https://gh-proxy.org/") },
                 supportingText = {
-                    Text("支持前缀拼接，或 {url} / {url_raw} 模板；留空则直连。仅作用于 Release 文件下载。", fontSize = 11.sp)
+                    Text("支持前缀（https://gh-proxy.org/）、#noproto（去掉 https://）、#release（release 短路径）、#param（?url= 参数）以及 {url} / {url_raw} 模板；留空则直连。仅作用于 Release 文件下载。", fontSize = 11.sp)
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp)
@@ -356,7 +394,7 @@ fun SettingsScreen() {
             }
         }
         Text(
-            "示例：前缀模式 https://gh-proxy.org/ ，或模板 https://example.com/?url={url}。自定义地址优先于自动线路，失败后仍会自动回退；加速站能看到下载链接与 IP，请只下载公开资源。",
+            "示例：前缀模式 https://gh-proxy.org/ ，短路径 https://example.com/#release ，参数式 https://example.com/#param ，或模板 https://example.com/?url={url}。自定义地址优先于自动线路与固定镜像，失败后仍会自动回退到其余镜像和直连；镜像只能看到下载链接与 IP（不携带 Token），请只下载公开资源。",
             fontSize = 11.sp,
             lineHeight = 16.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -2,6 +2,8 @@ package com.xingbang.app
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -43,6 +45,7 @@ object NetworkConfig {
     private const val KEY_API_MIRROR_RANKED = "api_mirror_ranked"
     private const val KEY_API_IPS = "api_ips"
     private const val KEY_API_IP_RANKED = "api_ip_ranked"
+    private const val KEY_MIRROR_HEALTH = "mirror_health"
 
     /** 远程配置源（并发请求，取最先成功的）；配置可随时在仓库里热更新，不用发版。 */
     private val CONFIG_URLS = listOf(
@@ -53,16 +56,34 @@ object NetworkConfig {
 
     /** 内置兜底镜像；远程配置拿不到时使用，随后仍会逐个测速。 */
     private val DEFAULT_MIRRORS = listOf(
-        "https://gh-proxy.com/",
         "https://gh-proxy.org/",
+        "https://gh-proxy.com/",
         "https://ghproxy.net/",
         "https://ghfast.top/",
         "https://gh.ddlc.top/",
-        "https://mirror.ghproxy.com/"
+        "https://gh.acmsz.top/",
+        "https://gg.z321.cc.cd/",
+        "https://ghproxy.monkeyray.net/"
     )
 
-    private const val PROBE = "https://raw.githubusercontent.com/github/gitignore/main/README.md"
-    private const val MAX_MIRRORS = 12
+    /**
+     * 测速用的真实 Release 资产（走 github.com → 302 objects.githubusercontent.com 链路），
+     * 比 raw.githubusercontent.com 更接近 App 实际下载路径。
+     */
+    private const val PROBE =
+        "https://github.com/mosekeji/github-app-store/releases/download/v0.10.0/xingbang-v0.10.0.apk"
+    private const val MAX_MIRRORS = 16
+
+    /** 吞吐测速：只对延迟前 N 名做，Range 读 256KB，读够 64KB 且满 250ms 或总时长 2s 即停。 */
+    private const val SPEED_CANDIDATES = 4
+    private const val SPEED_BYTES = 256 * 1024
+    private const val SPEED_MIN_BYTES = 64 * 1024
+    private const val SPEED_MIN_MS = 250L
+    private const val SPEED_MAX_MS = 2000L
+
+    /** 同一镜像连续失败达到次数后冷却 30 分钟：排到候选末尾但不会彻底删除。 */
+    private const val COOLDOWN_FAIL_THRESHOLD = 2
+    private const val COOLDOWN_MS = 30 * 60 * 1000L
 
     /**
      * API 匿名只读请求可用的公共反代前缀（形如 https://gh-proxy.org/，拼接 https://api.github.com/...）。
@@ -108,8 +129,16 @@ object NetworkConfig {
     @Volatile
     private var lastAutoRefreshAt = 0L
 
-    /** 一次镜像探测结果。 */
-    data class MirrorProbe(val prefix: String, val latencyMs: Long, val ok: Boolean)
+    /** 一次镜像探测结果；speedMbps 为 -1 表示未测吞吐（如计费网络或延迟没进前列）。 */
+    data class MirrorProbe(
+        val prefix: String,
+        val latencyMs: Long,
+        val ok: Boolean,
+        val speedMbps: Double = -1.0
+    )
+
+    /** 镜像运行期健康记录：fails 为连续失败次数，until 为冷却截止时间（0 表示未冷却）。 */
+    data class MirrorHealth(val fails: Int, val until: Long)
 
     var mirrors by mutableStateOf<List<String>>(emptyList())
         private set
@@ -139,6 +168,8 @@ object NetworkConfig {
         private set
     var lastError by mutableStateOf<String?>(null)
         private set
+    var mirrorHealth by mutableStateOf<Map<String, MirrorHealth>>(emptyMap())
+        private set
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -150,6 +181,12 @@ object NetworkConfig {
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.SECONDS)
         .callTimeout(7, TimeUnit.SECONDS)
+        .build()
+
+    private val speedClient = OkHttpClient.Builder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(3, TimeUnit.SECONDS)
+        .callTimeout(4, TimeUnit.SECONDS)
         .build()
 
     fun init(context: Context) {
@@ -166,6 +203,7 @@ object NetworkConfig {
         apiIps = decodeList(prefs.getString(KEY_API_IPS, null)).ifEmpty { DEFAULT_API_IPS }
         apiMirrorRanked = decodeProbes(prefs.getString(KEY_API_MIRROR_RANKED, null))
         apiIpRanked = decodeProbes(prefs.getString(KEY_API_IP_RANKED, null))
+        mirrorHealth = decodeHealth(prefs.getString(KEY_MIRROR_HEALTH, null))
         initialized = true
     }
 
@@ -191,15 +229,65 @@ object NetworkConfig {
         return (ok + rest).distinct()
     }
 
-    /** 按当前测速结果排序的候选镜像（测速通过的按延迟升序在前，未探测/失败的保持原顺序在后）。 */
+    /**
+     * 按当前测速结果排序的候选下载镜像：
+     * 手动固定的镜像最前（若仍在池中）→ 有吞吐数据按速度降序、其余按延迟升序 →
+     * 冷却中（连续失败）→ 本次失败的 → 尚未测速的。直连由 DownloadStore 追加在末尾保底。
+     */
     fun downloadMirrors(): List<String> {
         if (!::prefs.isInitialized && mirrors.isEmpty()) {
             // 尚未 init 时兜底
             return DEFAULT_MIRRORS
         }
-        val ok = ranked.filter { it.ok }.sortedBy { it.latencyMs }.map { it.prefix }
-        val rest = mirrors.filter { it !in ok }
-        return (ok + rest).distinct()
+        val now = System.currentTimeMillis()
+        val ok = ranked.filter { it.ok }
+        val healthy = sortProbes(ok.filter { !isCooling(it.prefix, now) })
+        val cooling = sortProbes(ok.filter { isCooling(it.prefix, now) })
+        val failed = ranked.filter { !it.ok }.map { it.prefix }
+        val ordered = (healthy + cooling + failed).distinct()
+        val full = (ordered + mirrors.filter { it !in ordered }).distinct()
+        val pin = runCatching { SettingsStore.pinnedMirror }.getOrDefault("")
+        return if (pin.isNotBlank() && mirrors.contains(pin)) {
+            (listOf(pin) + full.filter { it != pin }).distinct()
+        } else full
+    }
+
+    private fun sortProbes(list: List<MirrorProbe>): List<String> {
+        val fast = list.filter { it.speedMbps > 0 }.sortedByDescending { it.speedMbps }.map { it.prefix }
+        val normal = list.filter { it.speedMbps <= 0 }.sortedBy { it.latencyMs }.map { it.prefix }
+        return fast + normal
+    }
+
+    private fun isCooling(prefix: String, now: Long = System.currentTimeMillis()): Boolean {
+        val h = mirrorHealth[prefix] ?: return false
+        return h.until > now
+    }
+
+    /** 设置页读取用：当前各镜像的健康与冷却状态。 */
+    fun mirrorHealthSnapshot(): Map<String, MirrorHealth> = mirrorHealth
+
+    /**
+     * 下载失败（系统下载管理器报错、自动切换线路）时调用：连续失败 2 次进入 30 分钟冷却，
+     * 冷却期间排到候选末尾但仍保留，冷却过期后重新计数。
+     */
+    fun reportMirrorFailure(url: String) {
+        val prefix = findByUrl(url) ?: return
+        val now = System.currentTimeMillis()
+        val old = mirrorHealth[prefix]
+        val baseFails = if (old != null && (old.until == 0L || old.until > now)) old.fails else 0
+        val fails = (baseFails + 1).coerceAtMost(99)
+        val until = if (fails >= COOLDOWN_FAIL_THRESHOLD) now + COOLDOWN_MS else 0L
+        mirrorHealth = mirrorHealth + (prefix to MirrorHealth(fails, until))
+        if (::prefs.isInitialized) persist()
+    }
+
+    /** 根据失败请求的 URL 主机名找回对应的镜像前缀；直连 URL 不属于任何镜像时返回 null。 */
+    private fun findByUrl(url: String): String? {
+        val host = url.toHttpUrlOrNull()?.host ?: return null
+        return mirrors.firstOrNull { prefix ->
+            val base = prefix.substringBefore('#').trimEnd('/')
+            base.toHttpUrlOrNull()?.host == host
+        }
     }
 
     fun okCount(): Int = ranked.count { it.ok }
@@ -225,10 +313,24 @@ object NetworkConfig {
         }
     }
 
-    /** 启动时调用：测速结果仍在有效期内就直接复用，过期或上次全失败才重新测速。 */
+    /**
+     * 启动时调用：测速结果仍在有效期内就直接复用；同时后台拉一次远程配置，
+     * 只有远端 version 变化（镜像列表或候选 IP 变了）才强制重测，否则继续用缓存。
+     */
     suspend fun ensureFresh(context: Context): Boolean {
-        if (isFresh()) return false
+        if (isFresh()) {
+            autoScope.launch { checkRemoteVersion() }
+            return false
+        }
         return refresh(context, manual = false)
+    }
+
+    private suspend fun checkRemoteVersion() {
+        if (updating) return
+        val remote = withContext(Dispatchers.IO) { runCatching { fetchRemote() }.getOrNull() } ?: return
+        if (remote.version <= 0 || remote.version == configVersion) return
+        val ctx = appContext ?: return
+        refresh(ctx, manual = false)
     }
 
     /**
@@ -319,13 +421,15 @@ object NetworkConfig {
 
     private fun doRefresh(): RefreshResult {
         val remote = fetchRemote()
-        val baseList = (remote?.mirrors?.takeIf { it.isNotEmpty() }
-            ?: mirrors.takeIf { it.isNotEmpty() }
-            ?: DEFAULT_MIRRORS)
-            .map { it.trim() }
-            .filter { it.startsWith("https://") && it.length <= 200 }
-            .distinct()
-            .take(MAX_MIRRORS)
+        // 远程配置优先，但不足 MAX_MIRRORS 时用上次列表和内置镜像补足，避免远程只给少量节点时池子变小。
+        val merged = ArrayList<String>()
+        (remote?.mirrors.orEmpty() + mirrors + DEFAULT_MIRRORS).forEach { item ->
+            val v = item.trim()
+            if (merged.size < MAX_MIRRORS && v.startsWith("https://") && v.length <= 200 && v !in merged) {
+                merged.add(v)
+            }
+        }
+        val baseList = merged
         val apiMirrorList = (remote?.apiMirrors?.takeIf { it.isNotEmpty() }
             ?: apiMirrors.takeIf { it.isNotEmpty() }
             ?: DEFAULT_API_MIRRORS)
@@ -393,7 +497,15 @@ object NetworkConfig {
                 val v = arr.opt(i)
                 val prefix = when (v) {
                     is String -> v
-                    is JSONObject -> v.optString("prefix")
+                    is JSONObject -> {
+                        val base = v.optString("base").ifBlank { v.optString("prefix") }
+                        when (v.optString("type")) {
+                            "release" -> base + "#release"
+                            "param" -> base + "#param"
+                            "noproto" -> base + "#noproto"
+                            else -> base
+                        }
+                    }
                     else -> ""
                 }.trim()
                 if (prefix.startsWith("https://") && prefix.length <= 200) list.add(prefix)
@@ -431,11 +543,29 @@ object NetworkConfig {
     }
 
     private fun probeMirrors(list: List<String>): List<MirrorProbe> = runBlocking {
-        coroutineScope {
+        // 第一步：全部候选各读 2KB 测可达性与延迟，筛掉不可用节点。
+        val latency = coroutineScope {
             list.map { prefix -> async(Dispatchers.IO) { probeOne(prefix) } }.awaitAll()
+        }
+        // 第二步：只对延迟前几名测真实吞吐（计费网络/省流量模式跳过，省流量）。
+        if (!allowSpeedTest()) return@runBlocking latency
+        val top = latency.filter { it.ok }.sortedBy { it.latencyMs }.take(SPEED_CANDIDATES)
+        if (top.isEmpty()) return@runBlocking latency
+        val speeds = coroutineScope {
+            top.map { probe ->
+                async(Dispatchers.IO) { probe.prefix to measureSpeed(probe.prefix) }
+            }.awaitAll()
+        }.toMap()
+        latency.map { p ->
+            val speed = speeds[p.prefix] ?: -1.0
+            if (speed > 0) p.copy(speedMbps = speed) else p
         }
     }
 
+    /**
+     * 探测单个镜像：只读最多 2KB 即关闭响应，避免不支持 Range 的镜像把整个文件推过来。
+     * 2KB 只反映可达性和延迟，吞吐由 [measureSpeed] 对前列候选另测。
+     */
     private fun probeOne(prefix: String): MirrorProbe {
         val target = DownloadStore.buildAccelUrl(PROBE, prefix)
         val start = System.nanoTime()
@@ -446,12 +576,73 @@ object NetworkConfig {
                 .header("User-Agent", UA)
                 .build()
             probeClient.newCall(request).execute().use { response ->
-                val bytes = response.body?.bytes()
-                val ok = response.isSuccessful && bytes != null && bytes.isNotEmpty()
+                var total = 0
+                response.body?.let { body ->
+                    body.byteStream().use { ins ->
+                        val buf = ByteArray(2048)
+                        while (total < buf.size) {
+                            val n = ins.read(buf, total, buf.size - total)
+                            if (n <= 0) break
+                            total += n
+                        }
+                    }
+                }
+                val ok = (response.code == 200 || response.code == 206) && total > 0
                 MirrorProbe(prefix, if (ok) (System.nanoTime() - start) / 1_000_000 else -1L, ok)
             }
         } catch (_: Exception) {
             MirrorProbe(prefix, -1L, false)
+        }
+    }
+
+    /**
+     * 吞吐测速：Range 请求最多 256KB，读满 256KB、或读够 64KB 且已耗时 250ms、或总时长 2 秒即停，
+     * 按实际读到的字节数换算 Mbps。失败或读到的数据太少返回 -1。
+     */
+    private fun measureSpeed(prefix: String): Double {
+        val target = DownloadStore.buildAccelUrl(PROBE, prefix)
+        val startedAt = System.nanoTime()
+        var total = 0
+        try {
+            val request = Request.Builder()
+                .url(target)
+                .header("Range", "bytes=0-${SPEED_BYTES - 1}")
+                .header("User-Agent", UA)
+                .build()
+            speedClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return -1.0
+                val body = response.body ?: return -1.0
+                body.byteStream().use { ins ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        val elapsed = (System.nanoTime() - startedAt) / 1_000_000
+                        if (total >= SPEED_BYTES) break
+                        if (total >= SPEED_MIN_BYTES && elapsed >= SPEED_MIN_MS) break
+                        if (elapsed >= SPEED_MAX_MS) break
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // 已读到的字节仍可给出参考速度
+        }
+        if (total < 16 * 1024) return -1.0
+        val seconds = ((System.nanoTime() - startedAt) / 1_000_000_000.0).coerceAtLeast(0.05)
+        return total * 8.0 / 1_000_000.0 / seconds
+    }
+
+    /** 计费网络或开启了省流量模式时跳过吞吐测速，只保留延迟排序。 */
+    private fun allowSpeedTest(): Boolean {
+        val ctx = appContext ?: return true
+        return try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return true
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return true
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)) return false
+            cm.restrictBackgroundStatus != ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+        } catch (_: Exception) {
+            true
         }
     }
 
@@ -565,6 +756,7 @@ object NetworkConfig {
             .putString(KEY_SOURCE, source)
             .putInt(KEY_VERSION, configVersion)
             .putLong(KEY_API_LATENCY, apiLatencyMs)
+            .putString(KEY_MIRROR_HEALTH, encodeHealth(mirrorHealth))
             .apply()
     }
 
@@ -576,6 +768,7 @@ object NetworkConfig {
                     .put("p", p.prefix)
                     .put("ms", p.latencyMs)
                     .put("ok", p.ok)
+                    .put("spd", p.speedMbps)
             )
         }
         return arr.toString()
@@ -596,6 +789,29 @@ object NetworkConfig {
         }
     }
 
+    private fun encodeHealth(map: Map<String, MirrorHealth>): String {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, JSONObject().put("f", v.fails).put("u", v.until)) }
+        return obj.toString()
+    }
+
+    private fun decodeHealth(raw: String?): Map<String, MirrorHealth> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            val out = HashMap<String, MirrorHealth>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val o = obj.optJSONObject(k) ?: continue
+                out[k] = MirrorHealth(o.optInt("f", 0), o.optLong("u", 0L))
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
     private fun decodeProbes(raw: String?): List<MirrorProbe> {
         if (raw.isNullOrBlank()) return emptyList()
         return try {
@@ -605,7 +821,14 @@ object NetworkConfig {
                 val o = arr.optJSONObject(i) ?: continue
                 val p = o.optString("p")
                 if (p.isNotBlank()) {
-                    list.add(MirrorProbe(p, o.optLong("ms", -1L), o.optBoolean("ok", false)))
+                    list.add(
+                        MirrorProbe(
+                            prefix = p,
+                            latencyMs = o.optLong("ms", -1L),
+                            ok = o.optBoolean("ok", false),
+                            speedMbps = o.optDouble("spd", -1.0).let { if (it.isNaN()) -1.0 else it }
+                        )
+                    )
                 }
             }
             list

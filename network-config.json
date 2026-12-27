@@ -1,14 +1,27 @@
 {
-  "version": 2,
-  "updatedAt": "2026-12-25",
-  "note": "星榜 App 加速线路配置。mirrors 为下载前缀（也支持 {url} / {url_raw} 模板）；api_mirrors 为匿名只读 API 反代前缀（拼接 https://api.github.com/...，仅未登录 GET 使用）；api_ips 为 api.github.com 候选直连 IP，App 内测速选用。仅允许 https:// 地址。",
+  "version": 3,
+  "updatedAt": "2026-12-27",
+  "note": "星榜 App 加速线路配置。mirrors 为下载镜像：字符串为前缀（也支持 {url} / {url_raw} 模板），对象形式 {\"base\":\"https://.../\",\"type\":\"release|param|noproto\"} 表示 release 短路径 / ?url= 参数 / 去掉 https:// 的前缀（旧版 App 会自动忽略对象项）；api_mirrors 为匿名只读 API 反代前缀；api_ips 为 api.github.com 候选直连 IP。仅允许 https:// 地址。",
   "mirrors": [
-    "https://gh-proxy.com/",
     "https://gh-proxy.org/",
+    "https://gh-proxy.com/",
     "https://ghproxy.net/",
     "https://ghfast.top/",
     "https://gh.ddlc.top/",
-    "https://mirror.ghproxy.com/"
+    "https://gh.acmsz.top/",
+    "https://gg.z321.cc.cd/",
+    "https://ghproxy.monkeyray.net/",
+    "https://api.gitproxy.dev/",
+    "https://github.tbap.top/",
+    "https://ghproxy.felicity.land/",
+    "https://github.ednovas.xyz/",
+    "https://gh.sixyin.com/",
+    "https://gh.noki.icu/",
+    "https://github.cnxiaobai.com/",
+    {
+      "base": "https://github.chenc.dev/",
+      "type": "noproto"
+    }
   ],
   "api_mirrors": [
     "https://gh-proxy.org/",

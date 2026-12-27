@@ -21,6 +21,7 @@ object SettingsStore {
     private const val KEY_TRANSLATE_MODEL = "translate_model"
     private const val KEY_TOKEN_VIA_MIRROR = "token_via_mirror"
     private const val KEY_UPDATE_SOURCE = "update_source"
+    private const val KEY_PINNED_MIRROR = "pinned_mirror"
 
     private lateinit var prefs: SharedPreferences
     private var initialized = false
@@ -57,6 +58,9 @@ object SettingsStore {
     /** 更新检查来源：gitee（默认，码云）或 github。 */
     var updateSource by mutableStateOf("gitee")
         private set
+    /** 手动固定的下载镜像（空前缀表示自动选最快）。 */
+    var pinnedMirror by mutableStateOf("")
+        private set
 
     fun init(context: Context) {
         if (initialized) return
@@ -76,6 +80,7 @@ object SettingsStore {
             ?: "Qwen/Qwen2.5-7B-Instruct"
         tokenViaMirror = prefs.getBoolean(KEY_TOKEN_VIA_MIRROR, true)
         updateSource = prefs.getString(KEY_UPDATE_SOURCE, "gitee")?.takeIf { it == "github" || it == "gitee" } ?: "gitee"
+        pinnedMirror = prefs.getString(KEY_PINNED_MIRROR, "") ?: ""
         initialized = true
     }
 
@@ -143,6 +148,12 @@ object SettingsStore {
     fun updateMirrorsEnabled(value: Boolean) {
         mirrorsEnabled = value
         prefs.edit().putBoolean(KEY_MIRRORS_ENABLED, value).apply()
+    }
+
+    /** 固定某个下载镜像；传空字符串恢复自动选择。 */
+    fun updatePinnedMirror(value: String) {
+        pinnedMirror = value.trim()
+        prefs.edit().putString(KEY_PINNED_MIRROR, pinnedMirror).apply()
     }
 
     val normalizedApiBase: String
