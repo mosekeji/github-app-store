@@ -88,6 +88,8 @@ data class PendingDownload(
     val fileName: String,
     val size: Long,
     val url: String,
+    /** Release 资产自带的 SHA-256（小写十六进制）；为空表示该文件没有摘要、不校验。 */
+    val sha256: String? = null,
     /** true 时只直连该 URL，不经公共下载镜像（例如码云 Release 附件）。 */
     val directOnly: Boolean = false
 )

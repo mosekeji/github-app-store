@@ -46,6 +46,7 @@ object NetworkConfig {
     private const val KEY_API_IPS = "api_ips"
     private const val KEY_API_IP_RANKED = "api_ip_ranked"
     private const val KEY_MIRROR_HEALTH = "mirror_health"
+    private const val KEY_NETWORK_TAG = "network_tag"
 
     /** 远程配置源（并发请求，取最先成功的）；配置可随时在仓库里热更新，不用发版。 */
     private val CONFIG_URLS = listOf(
@@ -128,6 +129,7 @@ object NetworkConfig {
 
     @Volatile
     private var lastAutoRefreshAt = 0L
+    private var networkTag = 0L
 
     /** 一次镜像探测结果；speedMbps 为 -1 表示未测吞吐（如计费网络或延迟没进前列）。 */
     data class MirrorProbe(
@@ -204,6 +206,7 @@ object NetworkConfig {
         apiMirrorRanked = decodeProbes(prefs.getString(KEY_API_MIRROR_RANKED, null))
         apiIpRanked = decodeProbes(prefs.getString(KEY_API_IP_RANKED, null))
         mirrorHealth = decodeHealth(prefs.getString(KEY_MIRROR_HEALTH, null))
+        networkTag = prefs.getLong(KEY_NETWORK_TAG, 0L)
         initialized = true
     }
 
@@ -281,6 +284,15 @@ object NetworkConfig {
         if (::prefs.isInitialized) persist()
     }
 
+    /** 某镜像成功完成一次下载时调用：清掉它的连续失败计数与冷却。 */
+    fun reportMirrorSuccess(url: String) {
+        val prefix = findByUrl(url) ?: return
+        val old = mirrorHealth[prefix] ?: return
+        if (old.fails == 0 && old.until == 0L) return
+        mirrorHealth = mirrorHealth - prefix
+        if (::prefs.isInitialized) persist()
+    }
+
     /** 根据失败请求的 URL 主机名找回对应的镜像前缀；直连 URL 不属于任何镜像时返回 null。 */
     private fun findByUrl(url: String): String? {
         val host = url.toHttpUrlOrNull()?.host ?: return null
@@ -291,6 +303,17 @@ object NetworkConfig {
     }
 
     fun okCount(): Int = ranked.count { it.ok }
+
+    /** 当前活动网络的标识（API 23+）；拿不到返回 0，此时不做网络变化判断。 */
+    private fun currentNetworkTag(): Long {
+        val ctx = appContext ?: return 0L
+        return try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return 0L
+            cm.activeNetwork?.networkHandle ?: 0L
+        } catch (_: Exception) {
+            0L
+        }
+    }
 
     private fun hasApiRoute(): Boolean =
         apiLatencyMs >= 0 || apiIpRanked.any { it.ok } || apiMirrorRanked.any { it.ok }
@@ -303,6 +326,9 @@ object NetworkConfig {
      */
     fun isFresh(): Boolean {
         if (lastUpdatedAt <= 0) return false
+        // Wi-Fi 与移动网络切换、或重新接入新网络后，原来的排序不一定仍然最快，重新测一次。
+        val currentTag = currentNetworkTag()
+        if (currentTag > 0 && networkTag > 0 && currentTag != networkTag) return false
         val age = System.currentTimeMillis() - lastUpdatedAt
         val apiOk = hasApiRoute()
         val dlOk = hasDownloadRoute()
@@ -382,6 +408,7 @@ object NetworkConfig {
         apiIps = result.apiIps
         apiIpRanked = result.apiIpProbes
         lastUpdatedAt = System.currentTimeMillis()
+        networkTag = currentNetworkTag()
         source = result.source
         configVersion = result.version
         lastError = result.warning
@@ -757,6 +784,7 @@ object NetworkConfig {
             .putInt(KEY_VERSION, configVersion)
             .putLong(KEY_API_LATENCY, apiLatencyMs)
             .putString(KEY_MIRROR_HEALTH, encodeHealth(mirrorHealth))
+            .putLong(KEY_NETWORK_TAG, networkTag)
             .apply()
     }
 

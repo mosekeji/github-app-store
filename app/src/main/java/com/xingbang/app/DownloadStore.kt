@@ -6,7 +6,14 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.mutableStateListOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -14,6 +21,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 object DownloadStore {
@@ -24,6 +33,11 @@ object DownloadStore {
     private lateinit var prefs: android.content.SharedPreferences
     private var initialized = false
     val tasks = mutableStateListOf<DownloadTask>()
+
+    /** 校验在后台线程读文件算哈希，结果投递到主线程更新任务列表。 */
+    private val verifyScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val verifying = ConcurrentHashMap.newKeySet<Long>()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun init(context: Context) {
         if (initialized) return
@@ -54,7 +68,9 @@ object DownloadStore {
                         relPath = o.optString("relPath"),
                         createdAt = o.optLong("createdAt"),
                         candidates = candidates,
-                        attempt = o.optInt("attempt", 0).coerceIn(0, candidates.lastIndex.coerceAtLeast(0))
+                        attempt = o.optInt("attempt", 0).coerceIn(0, candidates.lastIndex.coerceAtLeast(0)),
+                        sha256 = o.optString("sha256").takeIf { it.isNotBlank() },
+                        verify = o.optString("verify").takeIf { it.isNotBlank() }
                     )
                 )
             }
@@ -91,6 +107,8 @@ object DownloadStore {
                     .put("createdAt", t.createdAt)
                     .put("candidates", cand)
                     .put("attempt", t.attempt)
+                    .put("sha256", t.sha256 ?: "")
+                    .put("verify", t.verify ?: "")
             )
         }
         prefs.edit().putString(KEY_TASKS, arr.toString()).apply()
@@ -201,7 +219,9 @@ object DownloadStore {
             relPath = subPath,
             createdAt = System.currentTimeMillis(),
             candidates = candidates,
-            attempt = idx
+            attempt = idx,
+            sha256 = pending.sha256,
+            verify = null
         )
         if (insertAt in 0..tasks.size) tasks.add(insertAt, task) else tasks.add(0, task)
         persist()
@@ -230,7 +250,9 @@ object DownloadStore {
         }
         tasks.removeAt(index)
         persist()
-        val pending = PendingDownload(task.owner, task.repo, task.tag, task.fileName, task.size, task.url)
+        val pending = PendingDownload(
+            task.owner, task.repo, task.tag, task.fileName, task.size, task.url, sha256 = task.sha256
+        )
         while (next < task.candidates.size) {
             val newId = start(context, pending, task.candidates, next, insertAt = index.coerceAtMost(tasks.size))
             if (newId != null) return true
@@ -249,7 +271,9 @@ object DownloadStore {
         }
         tasks.removeAll { it.id == task.id }
         persist()
-        val pending = PendingDownload(task.owner, task.repo, task.tag, task.fileName, task.size, task.url)
+        val pending = PendingDownload(
+            task.owner, task.repo, task.tag, task.fileName, task.size, task.url, sha256 = task.sha256
+        )
         return start(context, pending, candidateUrls(task.url), 0, insertAt = index.coerceAtMost(tasks.size))
     }
 
@@ -285,6 +309,76 @@ object DownloadStore {
     fun removeRecord(id: Long) {
         tasks.removeAll { it.id == id }
         persist()
+    }
+
+    /**
+     * 下载完成后按 Release 的 digest 校验 SHA-256：通过记 "ok"，不匹配记 "fail"，
+     * 读不到文件（厂商限制等）记 "skip"，不阻塞下载、不删除文件。同一任务只校验一次。
+     */
+    fun requestVerify(context: Context, task: DownloadTask) {
+        val expect = task.sha256 ?: return
+        if (task.verify != null) return
+        if (!verifying.add(task.id)) return
+        val ctx = context.applicationContext
+        verifyScope.launch {
+            val actual = runCatching { computeSha256(ctx, task.id) }.getOrNull()
+            verifying.remove(task.id)
+            val result = when {
+                actual == null -> "skip"
+                actual.equals(expect, ignoreCase = true) -> "ok"
+                else -> "fail"
+            }
+            mainHandler.post {
+                val index = tasks.indexOfFirst { it.id == task.id }
+                if (index >= 0 && tasks[index].verify == null) {
+                    tasks[index] = tasks[index].copy(verify = result)
+                    persist()
+                }
+            }
+        }
+    }
+
+    /** 启动时补校验：上次退出一段时间后已完成但还没校验的任务。 */
+    fun resumeVerify(context: Context) {
+        val pending = tasks.filter { it.sha256 != null && it.verify == null }
+        if (pending.isEmpty()) return
+        val statuses = queryStatuses(context, pending.map { it.id })
+        pending.forEach { task ->
+            if (statuses[task.id]?.state == DownloadManager.STATUS_SUCCESSFUL) requestVerify(context, task)
+        }
+    }
+
+    /** 通过 DownloadManager 打开已完成文件并计算 SHA-256；打不开返回 null。 */
+    private fun computeSha256(context: Context, id: Long): String? {
+        val dm = context.getSystemService(DownloadManager::class.java) ?: return null
+        val md = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        fun digestStream(stream: java.io.InputStream): String {
+            stream.use { ins ->
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                    total += n
+                }
+            }
+            if (total <= 0) return ""
+            val sb = StringBuilder(64)
+            for (b in md.digest()) sb.append(String.format("%02x", b.toInt() and 0xFF))
+            return sb.toString()
+        }
+        val pfd: ParcelFileDescriptor? = runCatching { dm.openDownloadedFile(id) }.getOrNull()
+        if (pfd != null) {
+            val hex = runCatching {
+                digestStream(ParcelFileDescriptor.AutoCloseInputStream(pfd))
+            }.getOrNull()
+            if (!hex.isNullOrBlank()) return hex
+        }
+        val uri = runCatching { dm.getUriForDownloadedFile(id) }.getOrNull() ?: return null
+        return runCatching {
+            context.contentResolver.openInputStream(uri)?.let { digestStream(it) }?.takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 
     fun queryStatuses(context: Context, ids: List<Long>): Map<Long, DownloadStatus> {
@@ -371,7 +465,11 @@ data class DownloadTask(
     val relPath: String,
     val createdAt: Long,
     val candidates: List<String> = emptyList(),
-    val attempt: Int = 0
+    val attempt: Int = 0,
+    /** Release 资产自带的 SHA-256；为空表示不校验。 */
+    val sha256: String? = null,
+    /** 校验结果：null 未校验，"ok" 通过，"fail" 不匹配，"skip" 读不到文件。 */
+    val verify: String? = null
 ) {
     /** 当前使用的线路主机名，如 gh-proxy.com 或 raw.githubusercontent.com（直连）。 */
     val lineHost: String

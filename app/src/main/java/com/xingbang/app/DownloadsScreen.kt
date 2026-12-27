@@ -60,6 +60,14 @@ fun DownloadsScreen() {
                 withContext(Dispatchers.IO) { DownloadStore.queryStatuses(context, ids) }
             }
             statuses = now
+            // 下载成功的线路清掉失败计数；带摘要的任务完成后做 SHA-256 校验。
+            for (t in snapshot) {
+                val st = now[t.id]
+                if (st?.state == DownloadManager.STATUS_SUCCESSFUL) {
+                    NetworkConfig.reportMirrorSuccess(t.candidates.getOrNull(t.attempt) ?: t.url)
+                    if (t.sha256 != null && t.verify == null) DownloadStore.requestVerify(context, t)
+                }
+            }
             // 当前线路失败且还有备用线路：自动切到下一条重新入队
             var switched = false
             for (t in snapshot) {
@@ -332,11 +340,36 @@ private fun DownloadCard(
                         color = MaterialTheme.colorScheme.primary,
                         lineHeight = 16.sp
                     )
+                    if (task.sha256 != null) {
+                        Spacer(Modifier.height(3.dp))
+                        val verify = task.verify
+                        Text(
+                            when (verify) {
+                                "ok" -> "SHA-256 校验通过"
+                                "fail" -> "SHA-256 校验失败：文件可能损坏或被改动，建议重试"
+                                "skip" -> "无法读取文件，未校验 SHA-256"
+                                else -> "正在校验 SHA-256…"
+                            },
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = when (verify) {
+                                "fail" -> MaterialTheme.colorScheme.error
+                                "ok" -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
                     Spacer(Modifier.height(4.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        SmallAction("移除记录", onRemoveRecord)
-                        Spacer(Modifier.width(4.dp))
-                        SmallAction("打开", onOpen, primary = true)
+                        if (task.verify == "fail") {
+                            SmallAction("移除", onRemove)
+                            Spacer(Modifier.width(4.dp))
+                            SmallAction("重试", onRetry, primary = true)
+                        } else {
+                            SmallAction("移除记录", onRemoveRecord)
+                            Spacer(Modifier.width(4.dp))
+                            SmallAction("打开", onOpen, primary = true)
+                        }
                     }
                 }
 

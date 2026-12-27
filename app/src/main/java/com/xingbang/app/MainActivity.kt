@@ -80,7 +80,10 @@ private fun XingbangApp() {
     // 顺带把上次失败但还有候选线路的下载任务续上。
     LaunchedEffect(Unit) {
         NetworkConfig.ensureFresh(context)
-        withContext(Dispatchers.IO) { DownloadStore.failoverFailed(context) }
+        withContext(Dispatchers.IO) {
+            DownloadStore.failoverFailed(context)
+            DownloadStore.resumeVerify(context)
+        }
     }
 
     // 每次启动检查新版本，有新版本时弹窗提示。

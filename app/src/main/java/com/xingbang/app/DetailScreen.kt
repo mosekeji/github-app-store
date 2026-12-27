@@ -553,7 +553,19 @@ private fun ReleaseSheetContent(
                         },
                         onDownload = { asset ->
                             onDownload(
-                                PendingDownload(repo.owner, repo.name, rel.tag, asset.name, asset.size, asset.downloadUrl)
+                                PendingDownload(
+                                    owner = repo.owner,
+                                    repo = repo.name,
+                                    tag = rel.tag,
+                                    fileName = asset.name,
+                                    size = asset.size,
+                                    url = asset.downloadUrl,
+                                    sha256 = asset.digest
+                                        ?.substringAfter("sha256:", "")
+                                        ?.trim()
+                                        ?.lowercase()
+                                        ?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } }
+                                )
                             )
                         }
                     )
