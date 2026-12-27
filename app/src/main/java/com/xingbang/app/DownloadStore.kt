@@ -192,7 +192,10 @@ object DownloadStore {
         val index = tasks.indexOfFirst { it.id == task.id }
         if (index < 0) return false
         var next = task.attempt + 1
-        if (next >= task.candidates.size) return false
+        if (next >= task.candidates.size) {
+            NetworkConfig.requestAutoRefresh()
+            return false
+        }
         try {
             context.getSystemService(DownloadManager::class.java)?.remove(task.id)
         } catch (_: Exception) {

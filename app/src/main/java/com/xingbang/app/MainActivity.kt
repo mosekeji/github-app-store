@@ -76,9 +76,10 @@ private fun XingbangApp() {
     var periodKey by rememberSaveable { mutableStateOf("weekly") }
     var pendingDownload by remember { mutableStateOf<PendingDownload?>(null) }
 
-    // 每次启动：拉取远程加速配置并测速选路；顺带把上次失败但还有候选线路的下载任务续上。
+    // 每次启动：测速结果在有效期内直接复用，过期或上次全失败才重新测速；
+    // 顺带把上次失败但还有候选线路的下载任务续上。
     LaunchedEffect(Unit) {
-        NetworkConfig.refresh(context)
+        NetworkConfig.ensureFresh(context)
         withContext(Dispatchers.IO) { DownloadStore.failoverFailed(context) }
     }
 

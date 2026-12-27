@@ -5,9 +5,12 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -90,8 +93,20 @@ object NetworkConfig {
     private const val MAX_API_IPS = 16
     private const val UA = "Xingbang/0.3 (Android)"
 
+    /** 测速结果的复用时长：全部可用时 6 小时，仅部分可用时 15 分钟，避免每次冷启动都全量测速。 */
+    private const val TTL_FULL_MS = 6 * 60 * 60 * 1000L
+    private const val TTL_DEGRADED_MS = 15 * 60 * 1000L
+
+    /** 失败/握手异常触发后台重测的最小间隔，避免网络抖动时反复测速。 */
+    private const val AUTO_REFRESH_MIN_INTERVAL_MS = 60 * 1000L
+
     private lateinit var prefs: SharedPreferences
     private var initialized = false
+    private var appContext: Context? = null
+    private val autoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var lastAutoRefreshAt = 0L
 
     /** 一次镜像探测结果。 */
     data class MirrorProbe(val prefix: String, val latencyMs: Long, val ok: Boolean)
@@ -139,6 +154,7 @@ object NetworkConfig {
 
     fun init(context: Context) {
         if (initialized) return
+        appContext = context.applicationContext
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         mirrors = decodeList(prefs.getString(KEY_MIRRORS, null)).ifEmpty { DEFAULT_MIRRORS }
         ranked = decodeProbes(prefs.getString(KEY_RANKED, null))
@@ -188,9 +204,57 @@ object NetworkConfig {
 
     fun okCount(): Int = ranked.count { it.ok }
 
+    private fun hasApiRoute(): Boolean =
+        apiLatencyMs >= 0 || apiIpRanked.any { it.ok } || apiMirrorRanked.any { it.ok }
+
+    private fun hasDownloadRoute(): Boolean = ranked.any { it.ok }
+
+    /**
+     * 上次测速结果是否仍可复用：全部线路可用保留 6 小时；只有 API 或下载一侧可用时保留 15 分钟；
+     * 全部不可用视为过期，下次进入时重新测速。
+     */
+    fun isFresh(): Boolean {
+        if (lastUpdatedAt <= 0) return false
+        val age = System.currentTimeMillis() - lastUpdatedAt
+        val apiOk = hasApiRoute()
+        val dlOk = hasDownloadRoute()
+        return when {
+            apiOk && dlOk -> age < TTL_FULL_MS
+            apiOk || dlOk -> age < TTL_DEGRADED_MS
+            else -> false
+        }
+    }
+
+    /** 启动时调用：测速结果仍在有效期内就直接复用，过期或上次全失败才重新测速。 */
+    suspend fun ensureFresh(context: Context): Boolean {
+        if (isFresh()) return false
+        return refresh(context, manual = false)
+    }
+
+    /**
+     * 运行期发现线路失效（连接失败 / TLS 握手失败）时调用：后台强制重测一次并刷新排序，
+     * 带有最小间隔节流；不阻塞当前请求线程。
+     */
+    fun requestAutoRefresh() {
+        val ctx = appContext ?: return
+        if (updating) return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoRefreshAt < AUTO_REFRESH_MIN_INTERVAL_MS) return
+        lastAutoRefreshAt = now
+        autoScope.launch { refresh(ctx, manual = false) }
+    }
+
+    /** 直连 api.github.com 在 TLS 握手阶段失败（常见于 SNI 阻断）时调用：本轮会话优先走反代。 */
+    fun markDirectBlocked() {
+        if (apiLatencyMs < 0) return
+        apiLatencyMs = -1L
+        if (::prefs.isInitialized) prefs.edit().putLong(KEY_API_LATENCY, -1L).apply()
+    }
+
     /**
      * 启动时或手动触发：拉取远程配置 → 校验 → 并发测速 → 保存。
      * 在调用方的主线程协程里使用；内部切到 IO 完成阻塞请求。
+     * 全部线路都不可用时保留上一次的有效结果，不覆盖已排好的线路。
      */
     suspend fun refresh(context: Context, manual: Boolean = false): Boolean {
         if (updating) return false
@@ -200,6 +264,12 @@ object NetworkConfig {
         updating = false
         if (result == null) {
             lastError = "更新失败：请检查网络连接"
+            return false
+        }
+        val usable = result.probes.any { it.ok } || result.apiMirrorProbes.any { it.ok } ||
+            result.apiIpProbes.any { it.ok } || result.apiLatencyMs >= 0
+        if (!usable) {
+            lastError = result.warning ?: "更新失败：所有线路均不可用，继续使用上次结果"
             return false
         }
         mirrors = result.mirrors
@@ -214,6 +284,8 @@ object NetworkConfig {
         configVersion = result.version
         lastError = result.warning
         persist()
+        // 测速结果变了，之前运行期记下的线路失败状态一并清零，让新排序生效。
+        runCatching { GithubApi.clearRouteHealth() }
         return true
     }
 

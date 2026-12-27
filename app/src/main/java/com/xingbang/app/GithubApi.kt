@@ -30,15 +30,16 @@ object GithubApi {
 
     /**
      * 应用内 DNS（借鉴 FastGithub「解析结果测速 + 优选 IP」的思路，但不改系统 DNS、不装证书）：
-     * api.github.com 优先返回启动时测出的可用 IP，均不可用时回落系统 DNS。
+     * api.github.com 只返回测速选出的首选 IP，失败后由上层立刻切到反代线路，
+     * 不再在同一个直连线路里逐个 IP 等超时（SNI 阻断时换 IP 无效）。
      */
     private val githubDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             if (hostname == "api.github.com") {
-                val ips = runCatching { NetworkConfig.apiIpCandidates() }.getOrNull().orEmpty()
-                if (ips.isNotEmpty()) {
-                    val parsed = ips.mapNotNull { ip -> runCatching { InetAddress.getByName(ip) }.getOrNull() }
-                    if (parsed.isNotEmpty()) return parsed
+                val ip = runCatching { NetworkConfig.apiIpCandidates().firstOrNull() }.getOrNull()
+                if (!ip.isNullOrBlank()) {
+                    val parsed = runCatching { InetAddress.getByName(ip) }.getOrNull()
+                    if (parsed != null) return listOf(parsed)
                 }
             }
             return Dns.SYSTEM.lookup(hostname)
@@ -107,6 +108,11 @@ object GithubApi {
     /** 运行期线路健康记忆：true=本次运行成功过，false=失败过；没有记录表示未知。 */
     private val routeHealth = ConcurrentHashMap<String, Boolean>()
 
+    /** 测速结果刷新后清空线路健康记录，让新排序生效。 */
+    fun clearRouteHealth() {
+        routeHealth.clear()
+    }
+
     private fun routeKey(r: Route): String =
         (if (r.prefix) "p:" else "d:") + r.base + (if (r.sendToken) "+t" else "-a")
 
@@ -170,6 +176,22 @@ object GithubApi {
     /** 403 限流 / 429 / 5xx 时换下一条线路再试（仅只读请求会多线路）。 */
     private fun shouldFailover(code: Int): Boolean = code == 403 || code == 429 || code >= 500
 
+    /** 是否直连 api.github.com 的线路（反代前缀与自定义地址不算）。 */
+    private fun isDirectRoute(route: Route): Boolean = !route.prefix && route.base == CANONICAL
+
+    private fun isCanceled(e: Throwable?): Boolean =
+        e?.message?.contains("Canceled", ignoreCase = true) == true ||
+            e?.message?.contains("Socket closed", ignoreCase = true) == true
+
+    /** 直连 TLS 握手失败先标记阻断，再后台重测；取消请求不触发。 */
+    private fun noteRouteFailure(route: Route, e: IOException) {
+        if (isCanceled(e)) return
+        if (e is SSLException && isDirectRoute(route)) {
+            NetworkConfig.markDirectBlocked()
+        }
+        NetworkConfig.requestAutoRefresh()
+    }
+
     /** 连接阶段就失败的异常，请求尚未发到服务端，重试不会造成写操作重复执行。 */
     private fun isConnectFailure(e: IOException): Boolean =
         e is ConnectException || e is UnknownHostException || e is NoRouteToHostException || e is SSLException ||
@@ -212,6 +234,7 @@ object GithubApi {
             } catch (e: IOException) {
                 routeHealth[routeKey(route)] = false
                 if (firstError == null) firstError = e
+                if (isConnectFailure(e)) noteRouteFailure(route, e)
                 continue
             }
             if (index < routes.lastIndex && shouldFailover(response.code)) {
@@ -225,6 +248,7 @@ object GithubApi {
             return response
         }
         lastResponse?.let { return it }
+        if (firstError != null && !isCanceled(firstError)) NetworkConfig.requestAutoRefresh()
         val detail = firstError?.message ?: "请检查网络"
         val tried = if (routes.size > 1) {
             "（已自动尝试 ${routes.size} 条线路：${routes.joinToString(" / ") { it.label }}）"
@@ -267,10 +291,12 @@ object GithubApi {
             } catch (e: IOException) {
                 routeHealth[routeKey(route)] = false
                 if (firstError == null) firstError = e
+                if (isConnectFailure(e)) noteRouteFailure(route, e)
                 if (index < routes.lastIndex && isConnectFailure(e)) continue
                 break
             }
         }
+        if (firstError != null && !isCanceled(firstError)) NetworkConfig.requestAutoRefresh()
         throw ApiException(0, "网络连接失败：${firstError?.message ?: "请检查网络"}")
     }
 
