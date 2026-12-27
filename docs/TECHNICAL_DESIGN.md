@@ -67,6 +67,7 @@
 | 分类浏览 | ![分类浏览](./screenshots/02-categories.png) |
 | 项目详情（分享 / 浏览器打开、Star 与关注并排） | ![项目详情](./screenshots/03-detail.png) |
 | Release 版本与更新日志（版本手风琴） | ![Release 版本与更新日志](./screenshots/04-release-sheet.png) |
+| 版本手风琴 · 文件列表与折叠的旧版本 | ![版本手风琴文件列表](./screenshots/04b-release-files.png) |
 | 我的与仓库管理 | ![我的](./screenshots/05-me.png) |
 | 设置 · 网络线路 | ![设置网络](./screenshots/06-settings-network.png) |
 | 设置 · 关于与更新 | ![设置关于](./screenshots/07-settings-about.png) |
