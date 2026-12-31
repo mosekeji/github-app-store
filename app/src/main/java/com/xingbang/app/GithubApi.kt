@@ -183,7 +183,8 @@ object GithubApi {
         } else emptyList()
 
         // 启动探测（或上次探测缓存）认为直连不可用时，匿名反代优先；否则直连优先。
-        val directUsable = runCatching { NetworkConfig.apiLatencyMs >= 0 }.getOrDefault(true)
+        // 直连可用 = 系统 DNS 探测通过 或 至少有一个测速通过的 api.github.com 候选 IP。
+        val directUsable = runCatching { NetworkConfig.directApiUsable() }.getOrDefault(true)
         if (directUsable || anonMirrors.isEmpty()) {
             others.add(direct)
             others.addAll(anonMirrors)

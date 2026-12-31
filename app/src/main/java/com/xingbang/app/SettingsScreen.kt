@@ -424,6 +424,33 @@ fun SettingsScreen() {
                     .padding(top = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "头像经加速线路加载",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        "头像直连与支持图片的镜像并行竞速，取先返回的有效图片；不携带 Token",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = SettingsStore.avatarAccel,
+                    onCheckedChange = { SettingsStore.updateAvatarAccel(it) }
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     text = when {
                         updating -> "正在拉取配置并测速…"
@@ -505,6 +532,8 @@ fun SettingsScreen() {
                                                 append(String.format(Locale.US, "%.1f", probe.speedMbps))
                                                 append(" Mbps")
                                             }
+                                            append(" · ")
+                                            append(NetworkConfig.sceneLabel(probe.prefix))
                                             if (cooling) append(" · 连续失败 ${h?.fails ?: 0} 次，冷却中")
                                         } else {
                                             append("不可用")
@@ -544,7 +573,7 @@ fun SettingsScreen() {
                 isError = !accelValid,
                 supportingText = {
                     Text(
-                        if (!accelValid) "地址无效：必须以 https:// 开头且是完整地址（支持 #noproto、#release、#param 后缀），未保存。"
+                        if (!accelValid) "地址无效：需以 https:// 开头、不含账号密码、不能填 GitHub 自身域名，只允许一个 {url} / {url_raw} 占位符且不超过 200 字符。"
                         else "支持前缀、#noproto、#release、#param 以及 {url} / {url_raw} 模板；留空则直连。仅作用于 Release 文件下载。",
                         fontSize = 11.sp
                     )
@@ -585,8 +614,9 @@ fun SettingsScreen() {
             }
             NoteToggle(
                 summary = "测速缓存、冷却与自定义代理规则",
-                detail = "启动时并发拉取 network-config.json（码云 / GitHub / jsDelivr 任一可用即可），同时测速下载镜像、API 候选 IP 和公共 API 反代；远程配置可随时热更新、不用发版。下载镜像先用 2KB 探测延迟，再对前几名用 Range 实测 256KB 吞吐（计费网络与省流量模式下跳过吞吐，只测延迟）；测速结果缓存复用，远端配置 version 变化时自动重测。镜像连续失败 2 次冷却 30 分钟，冷却期间排到末尾但仍会重试。\n" +
-                    "示例：前缀模式 https://gh-proxy.org/ ，短路径 https://example.com/#release ，参数式 https://example.com/#param ，或模板 https://example.com/?url={url}。自定义地址优先于自动线路与固定镜像，失败后仍会自动回退到其余镜像和直连；镜像只能看到下载链接与 IP（不携带 Token），请只下载公开资源。"
+                detail = "启动时并发拉取 network-config.json（码云 / GitHub / jsDelivr 任一可用即可），同时测速下载镜像、API 候选 IP 和公共 API 反代；远程配置可随时热更新、不用发版。下载镜像先用 2KB 探测延迟，并校验返回文件头必须是 ZIP（拦截页 / 错误页不会被当成可用线路），再对前几名用 Range 实测 256KB 吞吐（计费网络与省流量模式下跳过吞吐，只测延迟）；测速结果缓存复用，远端配置 version 变化时自动重测。镜像连续失败 2 次冷却 30 分钟，冷却期间排到末尾但仍会重试；并发触发的刷新会合并为一次任务并共享结果。\n" +
+                    "远程配置可为每个镜像声明支持场景（scenes：download / image）和跳过主机（skipHosts）；头像只走声明支持 image 的镜像并单独记录失败冷却，直连与镜像并行竞速，失败不影响该镜像继续用于下载。\n" +
+                    "示例：前缀模式 https://gh-proxy.org/ ，短路径 https://example.com/#release ，参数式 https://example.com/#param ，或模板 https://example.com/?url={url}。所有地址必须 https、不含账号密码、不能是 GitHub 自身域名，模板只允许一个占位符且套用后域名不变；自定义地址优先于自动线路与固定镜像，失败后仍会自动回退到其余镜像和直连；镜像只能看到下载链接与 IP（不携带 Token），请只下载公开资源。"
             )
         }
 

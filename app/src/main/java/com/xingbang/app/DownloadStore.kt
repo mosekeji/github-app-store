@@ -29,6 +29,11 @@ object DownloadStore {
     private const val PREFS = "xingbang_downloads"
     private const val KEY_TASKS = "tasks"
     private const val MAX_CANDIDATES = 8
+    private const val MAX_ACCEL_LENGTH = 200
+
+    /** 与 App 实际下载一致的 Release 资产（走 github.com → 302 objects.githubusercontent.com 链路）。 */
+    const val PROBE_RELEASE =
+        "https://github.com/mosekeji/github-app-store/releases/download/v0.10.0/xingbang-v0.10.0.apk"
 
     private lateinit var prefs: android.content.SharedPreferences
     private var initialized = false
@@ -130,17 +135,50 @@ object DownloadStore {
      * - `https://mirror/#param` 参数式：mirror/?url=<encoded>
      * - 含 `{url}` / `{url_raw}` 的模板
      */
-    /** 校验自定义加速地址：必须 https:// 开头，去掉 #noproto 等后缀后是合法地址（或含 {url} 模板）。 */
-    fun isValidAccel(raw: String): Boolean {
+    /**
+     * 校验自定义 / 远程加速地址（借鉴 github-chinese 的严格模板校验）：
+     * 必须 https、长度不超过 200、不含空白与账号密码、仅允许一个占位符且必须出现在域名之后、
+     * 拒绝 GitHub 自身域名（github.com / *.githubusercontent.com）避免把请求绕回自己形成循环，
+     * 并用示例下载链接实际套用一遍，确保套用后域名不变。返回错误原因，合法返回 null。
+     */
+    fun accelUrlError(raw: String): String? {
         val a = raw.trim()
-        if (a.isEmpty() || !a.startsWith("https://")) return false
-        if (a.contains("{url}") || a.contains("{url_raw}")) {
-            val prefix = a.substringBefore("{url")
-            return prefix.startsWith("https://") && prefix.toHttpUrlOrNull() != null
+        if (a.isEmpty()) return "请填写加速地址"
+        if (a.length > MAX_ACCEL_LENGTH) return "地址过长（最多 $MAX_ACCEL_LENGTH 个字符）"
+        if (!a.startsWith("https://")) return "加速地址必须以 https:// 开头"
+        if (a.any { it.isWhitespace() }) return "地址不能包含空格或换行"
+        if (a.contains("@")) return "地址不能包含账号或密码"
+        val suffix = listOf("#noproto", "#release", "#param").firstOrNull { a.endsWith(it) }
+        if (suffix == null && a.contains("#")) return "不支持该 # 后缀，仅支持 #noproto / #release / #param"
+        val base = if (suffix != null) a.removeSuffix(suffix) else a
+        val placeholders = Regex("\\{url(?:_raw)?}").findAll(base).toList()
+        if (placeholders.size > 1) return "只能包含一个 {url} 或 {url_raw} 占位符"
+        if (placeholders.isEmpty() && base.contains("{url")) return "占位符写法错误，仅支持 {url} / {url_raw}"
+        val body = if (placeholders.isNotEmpty()) base.substringBefore("{url") else base
+        val parsedPrefix = body.toHttpUrlOrNull() ?: return "地址格式无效"
+        if (isSelfHost(parsedPrefix.host)) return "不能填写 GitHub 自身域名"
+        if (placeholders.isEmpty() && suffix == null) {
+            // 纯前缀：去掉末尾斜杠后仍必须是合法地址（避免 "https://" 之类）
+            if (parsedPrefix.host.isBlank()) return "地址格式无效"
         }
-        val base = a.substringBefore('#')
-        return base.toHttpUrlOrNull() != null
+        val sample = buildAccelUrl(PROBE_RELEASE, a)
+        val sampleUrl = sample.toHttpUrlOrNull() ?: return "模板套用后的地址无效"
+        if (!sampleUrl.host.equals(parsedPrefix.host, ignoreCase = true)) return "模板不能修改目标域名"
+        if (isSelfHost(sampleUrl.host)) return "不能填写 GitHub 自身域名"
+        return null
     }
+
+    private fun isSelfHost(host: String): Boolean {
+        val h = host.lowercase()
+        return h == "github.com" || h.endsWith(".github.com") ||
+            h == "githubusercontent.com" || h.endsWith(".githubusercontent.com")
+    }
+
+    fun isValidAccel(raw: String): Boolean = accelUrlError(raw) == null
+
+    /** 等价地址归一（末尾斜杠、后缀与占位符写法套用后相同视为同一线路），用于去重。 */
+    fun canonicalAccel(raw: String): String =
+        runCatching { buildAccelUrl(PROBE_RELEASE, raw.trim()) }.getOrDefault(raw.trim())
 
     fun buildAccelUrl(original: String, accel: String): String {
         val raw = accel.trim()
@@ -527,8 +565,6 @@ data class DownloadStatus(
 
 object AccelTester {
     /** 与 App 实际下载一致的 release 资产（走 github.com → 302 objects.githubusercontent.com 链路）。 */
-    private const val PROBE =
-        "https://github.com/mosekeji/github-app-store/releases/download/v0.10.0/xingbang-v0.10.0.apk"
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
@@ -537,9 +573,8 @@ object AccelTester {
 
     fun test(accel: String): Result<Long> {
         val a = accel.trim()
-        if (a.isEmpty()) return Result.failure(IOException("请先填写加速地址"))
-        if (!a.startsWith("https://")) return Result.failure(IOException("加速地址必须以 https:// 开头"))
-        val target = DownloadStore.buildAccelUrl(PROBE, a)
+        DownloadStore.accelUrlError(a)?.let { return Result.failure(IOException(it)) }
+        val target = DownloadStore.buildAccelUrl(DownloadStore.PROBE_RELEASE, a)
         return try {
             val request = Request.Builder()
                 .url(target)
@@ -550,7 +585,11 @@ object AccelTester {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return Result.failure(IOException("HTTP ${response.code}"))
                 val bytes = response.body?.bytes()
-                if (bytes == null || bytes.isEmpty()) return Result.failure(IOException("返回内容为空"))
+                if (bytes == null || bytes.size < 2) return Result.failure(IOException("返回内容为空"))
+                // 测速样本是 APK，文件头必须是 ZIP（PK），防止把返回拦截页/错误页的地址判成可用。
+                if (bytes[0] != 0x50.toByte() || bytes[1] != 0x4B.toByte()) {
+                    return Result.failure(IOException("返回内容不是有效文件（可能被拦截或返回了错误页）"))
+                }
                 Result.success((System.nanoTime() - start) / 1_000_000)
             }
         } catch (e: Exception) {

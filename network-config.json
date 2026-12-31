@@ -1,26 +1,72 @@
 {
-  "version": 3,
-  "updatedAt": "2026-12-27",
-  "note": "星榜 App 加速线路配置。mirrors 为下载镜像：字符串为前缀（也支持 {url} / {url_raw} 模板），对象形式 {\"base\":\"https://.../\",\"type\":\"release|param|noproto\"} 表示 release 短路径 / ?url= 参数 / 去掉 https:// 的前缀（旧版 App 会自动忽略对象项）；api_mirrors 为匿名只读 API 反代前缀；api_ips 为 api.github.com 候选直连 IP。仅允许 https:// 地址。",
+  "version": 4,
+  "updatedAt": "2026-12-31",
+  "note": "星榜 App 加速线路配置。mirrors 为下载镜像：base 为前缀（也支持 {url} / {url_raw} 模板），type 可选 release（短路径）/ param（?url=）/ noproto（去掉 https:// 的前缀）；scenes 声明该镜像支持的场景（download 下载 / image 头像图片，默认仅 download）；skipHosts 声明该镜像不转发的目标主机（选源时跳过）。旧版 App 会忽略 scenes / skipHosts 字段。api_mirrors 为匿名只读 API 反代前缀；api_ips 为 api.github.com 候选直连 IP。仅允许 https:// 地址，且不能填 GitHub 自身域名。",
   "mirrors": [
-    "https://gh-proxy.org/",
-    "https://gh-proxy.com/",
-    "https://ghproxy.net/",
-    "https://ghfast.top/",
-    "https://gh.ddlc.top/",
-    "https://gh.acmsz.top/",
-    "https://gg.z321.cc.cd/",
-    "https://ghproxy.monkeyray.net/",
-    "https://api.gitproxy.dev/",
-    "https://github.tbap.top/",
-    "https://ghproxy.felicity.land/",
-    "https://github.ednovas.xyz/",
-    "https://gh.sixyin.com/",
-    "https://gh.noki.icu/",
-    "https://github.cnxiaobai.com/",
+    {
+      "base": "https://gh-proxy.org/",
+      "scenes": ["download", "image"]
+    },
+    {
+      "base": "https://gh-proxy.com/",
+      "scenes": ["download", "image"]
+    },
+    {
+      "base": "https://ghproxy.net/",
+      "scenes": ["download"]
+    },
+    {
+      "base": "https://ghfast.top/",
+      "scenes": ["download"]
+    },
+    {
+      "base": "https://gh.ddlc.top/",
+      "scenes": ["download"]
+    },
+    {
+      "base": "https://gh.acmsz.top/",
+      "scenes": ["download"]
+    },
+    {
+      "base": "https://gg.z321.cc.cd/",
+      "scenes": ["download"]
+    },
+    {
+      "base": "https://ghproxy.monkeyray.net/",
+      "scenes": ["download"]
+    },
+    {
+      "base": "https://api.gitproxy.dev/",
+      "scenes": ["download", "image"]
+    },
+    {
+      "base": "https://github.tbap.top/",
+      "scenes": ["download"]
+    },
+    {
+      "base": "https://ghproxy.felicity.land/",
+      "scenes": ["download"]
+    },
+    {
+      "base": "https://github.ednovas.xyz/",
+      "scenes": ["download"]
+    },
+    {
+      "base": "https://gh.sixyin.com/",
+      "scenes": ["download"]
+    },
+    {
+      "base": "https://gh.noki.icu/",
+      "scenes": ["download"]
+    },
+    {
+      "base": "https://github.cnxiaobai.com/",
+      "scenes": ["download"]
+    },
     {
       "base": "https://github.chenc.dev/",
-      "type": "noproto"
+      "type": "noproto",
+      "scenes": ["download"]
     }
   ],
   "api_mirrors": [

@@ -1,6 +1,6 @@
 # GitHub 星榜 技术方案
 
-> **文档约定**：本文档描述 App 当前版本（`0.12.0`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
+> **文档约定**：本文档描述 App 当前版本（`0.12.3`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
 >
 > 文中原理示意图位于 `docs/tech/`，界面截图为真实界面（预置演示数据）位于 `docs/screenshots/`。
 
@@ -88,6 +88,7 @@
 - **搜索**：顶部输入框回车触发 `GithubApi.searchRepos(keyword)`，直接把关键词作为 `q` 查询 `/search/repositories`，同样按 Star 降序取前 30 条；空关键词不发起请求。
 - **刷新**：下拉刷新（`SwipeRefreshLayout`）会把 `force = true` 传给缓存读取，强制绕过 5 分钟内存缓存重新请求。
 - **列表项**：名次徽标（前 3 名高亮）、项目头像、`owner/name`（已关注项目在名称右侧显示蓝色书签角标）、描述（开启“列表描述翻译”时异步显示中文描述）、语言色点、Star 数与 Fork 数。
+- **头像加载**：内存 LruCache + 磁盘缓存（`filesDir/avatars`，SHA-1 命名，最多 400 张）+ 失败短缓存（3 分钟）+ 同 URL 并发合并；直连与至多 2 个声明支持图片场景的镜像**并行竞速**（网络并发上限 4，单张上限 5MB，12 秒总超时），先返回有效图片者胜出，其余请求立即取消；镜像失败单独冷却 10 分钟，不影响其下载用途；只接受 JPEG / PNG / GIF / WebP / BMP 文件头，拒绝 HTML 拦截页。
 - **长按关注**：`RepoCard` 使用 `combinedClickable`，长按触觉反馈并弹出 `DropdownMenu`，仅一项：未关注显示「关注项目」，已关注显示「取消关注」；操作后 Toast 反馈“已关注 / 已取消关注 {fullName}”。单击仍然进入详情。
 - **首页入口**：周期条（日榜 / 周榜 / 月榜）占满整行，不再放关注按钮；关注列表已移至底部第二个 Tab「关注」。
 - **状态文案**：首次加载显示骨架/加载态；空结果提示“没有搜索到相关项目”；出错显示错误信息与“重试”按钮。
@@ -230,10 +231,11 @@
    - “直连失败时允许经加速线路转发 Token”开关：**默认关闭**（隐私优先）。关闭时带 Token 的请求只在直连 / 自定义 API 地址上执行，不经公共反代转发；需要时可在设置页手动开启。切换时清空 API 内存缓存。
    - 说明折叠：匿名限额、应用内 DNS 与 Token 反代规则。
 2. **下载线路**（副标题「下载镜像 · 测速 · 自定义代理」）
-   - “自动选择加速线路”开关（`mirrorsEnabled`）；下方状态行显示「N/M 条可用 · MM-dd HH:mm 更新 · 来源 xxx」与“立即更新”按钮（手动触发 `NetworkConfig.refresh(context, manual = true)`）。
-   - “下载镜像”列表：按实测速度排序，展示 host、延迟、吞吐（Mbps）与冷却状态；每行右侧「固定 / 使用中」可手动固定镜像。
-   - “下载加速代理地址（可选）”输入框：支持前缀、`#noproto`、`#release`、`#param` 与 `{url}` / `{url_raw}` 模板；只作用于 Release 文件下载；附带“测试加速地址”按钮调用 `AccelTester.test(accel)`。
-   - 说明折叠：启动拉取 `network-config.json`、测速缓存、冷却与自定义代理规则。
+   - “自动选择加速线路”开关（`mirrorsEnabled`）；下方状态行显示「N/M 条可用 · MM-dd HH:mm 更新 · 来源 xxx」与“立即更新”按钮（手动触发 `NetworkConfig.refresh(context, manual = true)`，与进行中的刷新自动合并）。
+   - “头像经加速线路加载”开关（`avatarAccel`，默认开启）：头像直连与支持图片的镜像并行竞速。
+   - “下载镜像”列表：按实测速度排序，展示 host、延迟、吞吐（Mbps）、支持场景（下载 / 下载 · 头像）与冷却状态；每行右侧「固定 / 使用中」可手动固定镜像。
+   - “下载加速代理地址（可选）”输入框：支持前缀、`#noproto`、`#release`、`#param` 与 `{url}` / `{url_raw}` 模板；只作用于 Release 文件下载；保存前经严格校验（https、≤200 字符、无账号密码、非 GitHub 自身域名、最多一个占位符且不改变目标域名），并附带“测试加速地址”按钮调用 `AccelTester.test(accel)`（同时校验返回文件头为 ZIP）。
+   - 说明折叠：启动拉取 `network-config.json`、场景化选源、测速缓存、冷却与自定义代理规则。
 3. **项目汉化**（副标题「README 与项目描述自动译为中文」）
    - “自动翻译非中文项目”总开关（`translateEnabled`）；“列表描述也翻译”（`translateListDesc`）；
    - 引擎 chips：自动（推荐）/ Google 免费 / 自定义 API；自定义或自动模式可填翻译接口地址、API Key、模型名称；“测试翻译”按钮；缓存条数与“清空缓存”。
@@ -241,7 +243,7 @@
    - “仅 Wi-Fi 下载”开关（`wifiOnly`）：开启后 `DownloadManager.Request.setAllowedOverMetered(false)`；
    - “保存位置”：`Download/星榜`。
 5. **关于**（副标题「版本 · 更新源与免责声明」）
-   - 版本行显示 `版本名 · GitHub 星榜`（如 `0.12.0 · GitHub 星榜`）；
+   - 版本行显示 `版本名 · GitHub 星榜`（如 `0.12.3 · GitHub 星榜`）；
    - “检查更新”行：展示 `UpdateManager.lastCheckMessage`（失败为红色），检查中显示进度圈；点击执行 `UpdateManager.check(manual = true)`；
    - “更新源” chips：**码云（推荐，默认）** / GitHub，切换后写入 `SettingsStore.updateSource` 并清空旧检查结果；
    - 说明折叠：更新包下载方式与免责声明。
@@ -274,7 +276,7 @@ app/src/main/
 │   ├── MeScreen.kt            # 登录、我的仓库、新建/编辑/删除仓库、发布 Release
 │   ├── SettingsScreen.kt      # 五分区设置（锚点跳转、分组标题、折叠说明）
 │   ├── Components.kt          # 通用组件：RepoCard（长按菜单/关注角标/更新时间）、OwnerAvatar、RepoMetaRow、MessageState、翻译辅助
-│   ├── Avatars.kt             # 头像加载（LruCache + 失败短缓存）
+│   ├── Avatars.kt             # 头像加载（内存 / 磁盘缓存、直连与图片镜像竞速、失败冷却）
 │   ├── Theme.kt               # 浅色/深色 Material 3 配色
 │   ├── Models.kt              # 数据模型与 Catalog（周期、分类）
 │   ├── SettingsStore.kt       # 设置持久化
@@ -316,6 +318,7 @@ app/src/main/
 | `token_via_mirror` | `tokenViaMirror` | `false` | 直连失败时是否允许 Token 经加速线路转发 |
 | `update_source` | `updateSource` | `"gitee"` | 更新源，仅接受 `gitee` / `github` |
 | `pinned_mirror` | `pinnedMirror` | `""` | 手动固定的下载镜像前缀；为空时自动选最快 |
+| `avatar_accel` | `avatarAccel` | `true` | 头像经声明支持图片的镜像并行竞速加载（不携带 Token） |
 
 所有字段通过对应 `updateXxx()` 方法同步更新内存状态并 `apply()` 落盘；对 `update_source`、`updateSource` 做白名单校验，非法值回退到 `gitee`。
 
@@ -325,7 +328,7 @@ app/src/main/
 | --- | --- | --- |
 | 下载任务 | `xingbang_downloads` / `tasks` | 任务 JSON 数组（`id`、`owner`、`repo`、`tag`、`fileName`、`size`、`url`、`sha256`、`relativePath`、`createdAt`、`candidates`、`attempt`） |
 | 项目关注 | `xingbang_follows` / `items` | `Repo` 快照 JSON 数组（按最近更新时间倒序，最多 200 条；字段同 `Repo`，缺失字段回退默认值，无法解析的记录忽略） |
-| 网络测速结果 | `NetworkConfig` 内部 SharedPreferences | 镜像列表与排序、镜像吞吐 `spd`、镜像失败计数与冷却时间、API 反代列表与排序、候选 IP 与排序、API 延迟、更新时间、来源、配置版本、网络标识（切换 Wi-Fi / 移动网络后缓存失效）；API IP 请求期失败标记只存内存 30 秒，不持久化 |
+| 网络测速结果 | `NetworkConfig` 内部 SharedPreferences | 镜像列表与排序、镜像吞吐 `spd`、镜像失败计数与冷却时间、镜像能力元数据（场景 scenes 与跳过主机 skipHosts）、API 反代列表与排序、候选 IP 与排序、API 延迟、更新时间、来源、配置版本、网络标识（切换 Wi-Fi / 移动网络后缓存失效）；API IP 请求期失败标记只存内存 30 秒，不持久化 |
 | 翻译缓存 | 内存 `LinkedHashMap`（LRU 1200 条）+ `filesDir/translate_cache/`（SHA-1 文件名，最多 900 个） | 文本 → 译文 |
 | API 响应缓存 | 进程内存 | 榜单、搜索、README 等，TTL 5 分钟 |
 | 下载文件 | `Download/星榜/<owner>/<repo>/<tag>/<fileName>` | 公共下载目录 |
@@ -347,7 +350,7 @@ app/src/main/
 
 随后按以下规则排序：
 
-- 若启动探测（或上次缓存）表明直连延迟 `apiLatencyMs >= 0`（可用），顺序为 `直连 → 匿名反代`；若直连探测失败，则 `匿名反代 → 直连`，避免每次先在不通的直连上等超时。
+- 若启动探测（或上次缓存）表明直连可用，顺序为 `直连 → 匿名反代`；若直连不可用，则 `匿名反代 → 直连`，避免每次先在不通的直连上等超时。**直连可用**的判定为：系统 DNS 探测 `apiLatencyMs >= 0`，或至少有一个测速通过的 `api.github.com` 候选 IP（实际请求会经应用内 DNS 落到该 IP）。直连 TLS 握手失败调用 `markDirectBlocked()` 时，同时清除 `apiLatencyMs` 与候选 IP 的可用标记，立刻把直连沉底。
 - 再叠加运行期健康记忆 `routeHealth`（按线路键 `p:/d:` + base + `+t/-a` 记录）：本次运行成功过的线路优先，未知保持原序，失败过的沉底；同组内自定义 API 优先。
 - 去重后按序尝试。
 
@@ -385,14 +388,14 @@ app/src/main/
    - `https://raw.githubusercontent.com/mosekeji/github-app-store/main/network-config.json`
    - `https://cdn.jsdelivr.net/gh/mosekeji/github-app-store@main/network-config.json`
 
-   配置格式（仓库根目录 `network-config.json`，version 3）：
+   配置格式（仓库根目录 `network-config.json`，version 4）：
 
    ```json
    {
-     "version": 3,
+     "version": 4,
      "mirrors": [
-       "https://gh-proxy.org/",
-       { "base": "https://github.chenc.dev/", "type": "noproto" }
+       { "base": "https://gh-proxy.org/", "scenes": ["download", "image"] },
+       { "base": "https://github.chenc.dev/", "type": "noproto", "scenes": ["download"] }
      ],
      "api_mirrors": ["https://gh-proxy.org/", "..."],
      "api_ips": ["20.205.243.168", "..."],
@@ -400,28 +403,30 @@ app/src/main/
    }
    ```
 
-   校验规则：响应体不超过 64KB；`mirrors` 每项支持字符串前缀或对象 `{"base","type":"release|param|noproto"}`（旧版本忽略对象项）；`api_mirrors` 每项必须以 `https://` 开头且长度不超过 200；`api_ips` 必须匹配 IPv4 字面量；最多合并 16 个下载镜像、6 个 API 反代、16 个候选 IP。任一字段缺失时回退到上次成功结果，再回退到内置默认列表（8 个下载镜像）。
+   校验规则：响应体不超过 64KB（配置请求单独使用 3s / 4s / 5s 短超时）；`mirrors` 每项支持字符串前缀或对象 `{"base","type":"release|param|noproto","scenes":[...],"skipHosts":[...]}`（旧版本忽略对象新增字段）；所有下载镜像必须通过 `DownloadStore.accelUrlError` 严格校验（https、≤200 字符、无空白与账号密码、非 github.com / githubusercontent.com 自身域名、最多一个占位符且套用示例链接后域名不变）；`scenes` 只接受 `download` / `image`，缺省仅 `download`；`skipHosts` 为不转发的目标主机列表（选源时跳过）；`api_mirrors` 规范化后必须是纯 https 前缀（自动补末尾 `/`，不含查询串 / 模板 / 自身域名）；`api_ips` 必须匹配 IPv4 字面量；最多合并 16 个下载镜像、6 个 API 反代、16 个候选 IP。等价镜像（末尾斜杠、后缀、占位符套用后相同）只保留一条。任一字段缺失时回退到上次成功结果，再回退到内置默认列表（8 个下载镜像）。
 
 2. **缓存与重测策略**：
    - 测速结果 TTL：完整成功 6 小时，降级（部分失败）15 分钟；`ensureFresh` 发现缓存新鲜时只在后台拉取远端配置比对 `version`，版本未变直接复用缓存，不再测速；
    - 网络标识变化（Wi-Fi ↔ 移动网络）使缓存立即失效并丢弃 OkHttp 旧连接；`markDirectBlocked()`（直连 TLS 失败）会通过 60 秒节流的 `requestAutoRefresh()` 触发后台重测；
-   - 全部失败时保留上一次可用结果，不把线路清空。
+   - 全部失败时保留上一次可用结果，不把线路清空；
+   - **并发刷新合并**：`refresh()` 进行中再次调用（自动刷新 + 用户点「立即更新」）会等待并共享同一次刷新的结果，不会直接返回 `false`；`updating` 状态统一驱动界面进度。
 
 3. **四路并发测速**（全部在 IO 线程，短超时）：
-   - **下载镜像延迟**：带 `Range: bytes=0-2047` 请求同一仓库的原始文件经镜像拼接后的地址，返回 2xx 且有内容即可用，记录耗时；
-   - **下载镜像吞吐**：对延迟前 4 名（`SPEED_CANDIDATES = 4`）用 `Range: bytes=0-262143` 实测最多 256KB，依次读取数据块，达到 256KB，或已读 ≥64KB 且耗时 ≥250ms，或达到 2s 即停止；读到的字节数 <16KB 时吞吐记 -1。计费网络（`isActiveNetworkMetered`）或省流量模式（`DataSaverMode`）下跳过吞吐，只测延迟；
+   - **下载镜像延迟**：带 `Range: bytes=0-2047` 请求同一仓库的原始文件经镜像拼接后的地址，返回 2xx、读到至少 2 字节且**文件头为 ZIP（`PK`）**才可用（测速样本是 APK，返回 200 拦截页 / 错误页的镜像会被判不可用，不再排到最前），记录耗时；
+   - **下载镜像吞吐**：对延迟前 4 名（`SPEED_CANDIDATES = 4`）用 `Range: bytes=0-262143` 实测最多 256KB，依次读取数据块，达到 256KB，或已读 ≥64KB 且耗时 ≥250ms，或达到 2s 即停止；文件头不是 ZIP 或读到的字节数 <16KB 时吞吐记 -1。计费网络（`isActiveNetworkMetered`）或省流量模式（`DataSaverMode`）下跳过吞吐，只测延迟；
    - **API 反代**：`GET {prefix}https://api.github.com/rate_limit`（8KB 超时保护），要求 200、响应体含 `"rate"` 且长度合理，剔除“能连但指向错误站点”的线路；
    - **候选 IP**：为每个 IP 建立专用短超时 `OkHttpClient`，指定 `InetAddress` 直连但主机名仍为 `api.github.com`，请求 `/meta`，要求 200 且包含 GitHub meta 特征字段，避免把“能握手但返回错误内容”的假边缘 IP 选入；
    - **API 直连**：按当前自定义地址 / 规范化地址请求 `/rate_limit`（如填写了 Token 则携带），记录延迟到 `apiLatencyMs`（失败为 `-1`）。
 
 4. **结果保存与排序**：
-   - `downloadMirrors()`：手动固定镜像优先 → 有实测吞吐的按 Mbps 降序 → 延迟升序 → 冷却中 → 失败 → 未测速；
+   - `downloadMirrors()`：只保留 `scenes` 声明支持 `download` 的镜像；手动固定镜像优先 → 有实测吞吐的按 Mbps 降序 → 延迟升序 → 冷却中 → 失败 → 未测速；
+   - `imageMirrors()`：只保留 `scenes` 声明支持 `image` 且未把目标主机列入 `skipHosts` 的镜像，可用镜像按测速排序；头像加载单独记录镜像失败冷却（10 分钟），与下载冷却互不影响；
    - 镜像健康：`reportMirrorFailure(url)` 累计连续失败次数，连续 2 次进入 30 分钟冷却；`reportMirrorSuccess(url)` 成功后清零失败计数并解除冷却；冷却中的镜像排到末尾但仍会重试；
    - `apiMirrorOrder()`：可用反代按延迟升序，其后是其余反代；`apiIpOrder() / apiIpCandidates()`：可用 IP 在前，其余候选在后，请求期失败的 IP 30 秒内排到最后；
    - 每次成功后持久化到 SharedPreferences，下次启动先加载缓存，再按 TTL 决定是否刷新；
    - 若全部下载镜像不可用则给出 warning；若 API 直连与所有反代均不可用则提示检查网络。
 
-客户端超时：普通配置请求 connect 5s / read 7s / call 9s；探测客户端 connect 4s（读超时 5s 左右），单个探测失败不会阻塞整体刷新。刷新过程用 `updating` 状态防止重入。
+客户端超时：远程配置请求 connect 3s / read 4s / call 5s；探测客户端 connect 4s / read 5s / call 7s；单个探测失败不会阻塞整体刷新。
 
 ### 6.4 Token 处理与安全
 
@@ -464,8 +469,8 @@ app/src/main/
 
 `candidateUrls(original)` 生成顺序：
 
-1. 若填写了自定义下载加速地址 `download_accel`，以其生成第一条（`buildAccelUrl`：包含 `{url_raw}` 时原样替换；包含 `{url}` 时对原 URL 做 UTF-8 URL 编码后替换；否则视为前缀，去掉末尾 `/` 后拼接原 URL）；
-2. 若 `mirrorsEnabled` 为真，按 `NetworkConfig.downloadMirrors()` 的测速顺序追加每个镜像生成的地址；
+1. 若填写了自定义下载加速地址 `download_accel` 且通过严格校验，以其生成第一条（`buildAccelUrl`：包含 `{url_raw}` 时原样替换；包含 `{url}` 时对原 URL 做 UTF-8 URL 编码后替换；否则视为前缀，去掉末尾 `/` 后拼接原 URL）；
+2. 若 `mirrorsEnabled` 为真，按 `NetworkConfig.downloadMirrors()` 的测速顺序追加每个声明支持 `download` 场景的镜像生成的地址；
 3. 最后追加原始 GitHub URL 作为**永远保底**的直连线路。
 
 去重后最多保留 `MAX_CANDIDATES - 1` 条镜像/加速候选并**始终保留原始直连 URL 作为最后一条**，避免直连保底被截断。`directOnly` 任务只取 `listOf(url)`。

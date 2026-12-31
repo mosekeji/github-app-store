@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Deferred
@@ -52,6 +53,11 @@ object NetworkConfig {
     private const val KEY_API_IP_RANKED = "api_ip_ranked"
     private const val KEY_MIRROR_HEALTH = "mirror_health"
     private const val KEY_NETWORK_TAG = "network_tag"
+    private const val KEY_MIRROR_META = "mirror_meta"
+
+    /** 镜像能力场景：下载加速 / 图片（头像）加速；远程配置可为每个镜像单独声明。 */
+    const val SCENE_DOWNLOAD = "download"
+    const val SCENE_IMAGE = "image"
 
     /** 远程配置源（并发请求，取最先成功的）；配置可随时在仓库里热更新，不用发版。 */
     private val CONFIG_URLS = listOf(
@@ -72,13 +78,15 @@ object NetworkConfig {
         "https://ghproxy.monkeyray.net/"
     )
 
-    /**
-     * 测速用的真实 Release 资产（走 github.com → 302 objects.githubusercontent.com 链路），
-     * 比 raw.githubusercontent.com 更接近 App 实际下载路径。
-     */
-    private const val PROBE =
-        "https://github.com/mosekeji/github-app-store/releases/download/v0.10.0/xingbang-v0.10.0.apk"
+    /** api_mirrors/api_ips 见下方；下载测速统一使用 [DownloadStore.PROBE_RELEASE]。 */
     private const val MAX_MIRRORS = 16
+
+    /** 内置兜底中确认可转发图片/头像的镜像（实测 avatars.githubusercontent.com 可通）。 */
+    private val DEFAULT_IMAGE_MIRRORS = setOf(
+        "https://gh-proxy.org/",
+        "https://gh-proxy.com/",
+        "https://api.gitproxy.dev/"
+    )
 
     /** 吞吐测速：只对延迟前 N 名做，Range 读 256KB，读够 64KB 且满 250ms 或总时长 2s 即停。 */
     private const val SPEED_CANDIDATES = 4
@@ -161,6 +169,20 @@ object NetworkConfig {
     /** 镜像运行期健康记录：fails 为连续失败次数，until 为冷却截止时间（0 表示未冷却）。 */
     data class MirrorHealth(val fails: Int, val until: Long)
 
+    /**
+     * 镜像能力声明（借鉴 github-chinese 的源能力标注）：
+     * scenes 声明该镜像支持哪些场景（download 下载 / image 头像图片），
+     * skipHosts 声明该镜像不转发的目标主机，选源时直接跳过，避免拿不支持该场景的镜像白试。
+     */
+    data class MirrorMeta(
+        val scenes: Set<String> = setOf(SCENE_DOWNLOAD),
+        val skipHosts: Set<String> = emptySet()
+    )
+
+    private var mirrorMeta: Map<String, MirrorMeta> = emptyMap()
+    private val refreshLock = Any()
+    private var refreshTask: CompletableDeferred<Boolean>? = null
+
     var mirrors by mutableStateOf<List<String>>(emptyList())
         private set
     var ranked by mutableStateOf<List<MirrorProbe>>(emptyList())
@@ -192,10 +214,11 @@ object NetworkConfig {
     var mirrorHealth by mutableStateOf<Map<String, MirrorHealth>>(emptyMap())
         private set
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
-        .callTimeout(9, TimeUnit.SECONDS)
+    /** 远程配置单独用更短的超时：配置源全部不可达时尽快进入内置镜像测速，不拖慢启动。 */
+    private val configClient = OkHttpClient.Builder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
         .build()
 
     private val probeClient = OkHttpClient.Builder()
@@ -225,8 +248,47 @@ object NetworkConfig {
         apiMirrorRanked = decodeProbes(prefs.getString(KEY_API_MIRROR_RANKED, null))
         apiIpRanked = decodeProbes(prefs.getString(KEY_API_IP_RANKED, null))
         mirrorHealth = decodeHealth(prefs.getString(KEY_MIRROR_HEALTH, null))
+        mirrorMeta = decodeMeta(prefs.getString(KEY_MIRROR_META, null))
         networkTag = prefs.getLong(KEY_NETWORK_TAG, 0L)
         initialized = true
+    }
+
+    private fun defaultMeta(prefix: String): MirrorMeta =
+        if (prefix in DEFAULT_IMAGE_MIRRORS) {
+            MirrorMeta(setOf(SCENE_DOWNLOAD, SCENE_IMAGE))
+        } else {
+            MirrorMeta()
+        }
+
+    fun metaFor(prefix: String): MirrorMeta = mirrorMeta[prefix] ?: defaultMeta(prefix)
+
+    /** 设置页展示用：该镜像支持的能力。 */
+    fun sceneLabel(prefix: String): String {
+        val meta = metaFor(prefix)
+        return buildString {
+            append("下载")
+            if (SCENE_IMAGE in meta.scenes) append(" · 头像")
+        }
+    }
+
+    private fun supportsScene(prefix: String, scene: String, targetHost: String? = null): Boolean {
+        val meta = metaFor(prefix)
+        if (scene !in meta.scenes) return false
+        if (!targetHost.isNullOrBlank() && meta.skipHosts.any { it.equals(targetHost, ignoreCase = true) }) return false
+        return true
+    }
+
+    /**
+     * 头像等图片加速可用的镜像（按测速结果排序）：
+     * 只挑选声明支持 image 场景、且未把目标主机列入 skipHosts 的镜像。
+     */
+    fun imageMirrors(targetUrl: String? = null): List<String> {
+        if (mirrors.isEmpty()) return emptyList()
+        val host = targetUrl?.toHttpUrlOrNull()?.host
+        val ok = ranked.filter { it.ok && supportsScene(it.prefix, SCENE_IMAGE, host) }
+        val orderedOk = sortProbes(ok)
+        val rest = mirrors.filter { it !in orderedOk && supportsScene(it, SCENE_IMAGE, host) }
+        return (orderedOk + rest).distinct()
     }
 
     /** 公共 API 反代按测速结果排序（可用且最快的在前，未探测的在后）。 */
@@ -301,7 +363,7 @@ object NetworkConfig {
     }
 
     /**
-     * 按当前测速结果排序的候选下载镜像：
+     * 按当前测速结果排序的候选下载镜像（只保留声明支持下载场景的镜像）：
      * 手动固定的镜像最前（若仍在池中）→ 有吞吐数据按速度降序、其余按延迟升序 →
      * 冷却中（连续失败）→ 本次失败的 → 尚未测速的。直连由 DownloadStore 追加在末尾保底。
      */
@@ -311,14 +373,16 @@ object NetworkConfig {
             return DEFAULT_MIRRORS
         }
         val now = System.currentTimeMillis()
-        val ok = ranked.filter { it.ok }
+        val allowed = { p: String -> supportsScene(p, SCENE_DOWNLOAD) }
+        val ok = ranked.filter { it.ok && allowed(it.prefix) }
         val healthy = sortProbes(ok.filter { !isCooling(it.prefix, now) })
         val cooling = sortProbes(ok.filter { isCooling(it.prefix, now) })
-        val failed = ranked.filter { !it.ok }.map { it.prefix }
+        val failed = ranked.filter { !it.ok && allowed(it.prefix) }.map { it.prefix }
+        val pool = mirrors.filter(allowed)
         val ordered = (healthy + cooling + failed).distinct()
-        val full = (ordered + mirrors.filter { it !in ordered }).distinct()
+        val full = (ordered + pool.filter { it !in ordered }).distinct()
         val pin = runCatching { SettingsStore.pinnedMirror }.getOrDefault("")
-        return if (pin.isNotBlank() && mirrors.contains(pin)) {
+        return if (pin.isNotBlank() && pool.contains(pin)) {
             (listOf(pin) + full.filter { it != pin }).distinct()
         } else full
     }
@@ -386,6 +450,12 @@ object NetworkConfig {
     private fun hasApiRoute(): Boolean =
         apiLatencyMs >= 0 || apiIpRanked.any { it.ok } || apiMirrorRanked.any { it.ok }
 
+    /**
+     * API 直连是否可用：系统 DNS 直连可用，或至少有一个测速通过的 api.github.com 候选 IP
+     * （请求实际会经应用内 DNS 落到该 IP）。二者任一可用即视为直连可用，避免误把可用直连排到反代后面。
+     */
+    fun directApiUsable(): Boolean = apiLatencyMs >= 0 || apiIpRanked.any { it.ok }
+
     private fun hasDownloadRoute(): Boolean = ranked.any { it.ok }
 
     /**
@@ -446,50 +516,78 @@ object NetworkConfig {
 
     /** 直连 api.github.com 在 TLS 握手阶段失败（常见于 SNI 阻断）时调用：本轮会话优先走反代。 */
     fun markDirectBlocked() {
-        if (apiLatencyMs < 0) return
+        val ipChanged = apiIpRanked.any { it.ok }
+        if (apiLatencyMs < 0 && !ipChanged) return
         apiLatencyMs = -1L
-        if (::prefs.isInitialized) prefs.edit().putLong(KEY_API_LATENCY, -1L).apply()
+        if (ipChanged) {
+            apiIpRanked = apiIpRanked.map { if (it.ok) it.copy(ok = false, latencyMs = -1L) else it }
+        }
+        if (::prefs.isInitialized) persist()
     }
 
     /**
      * 启动时或手动触发：拉取远程配置 → 校验 → 并发测速 → 保存。
      * 在调用方的主线程协程里使用；内部切到 IO 完成阻塞请求。
      * 全部线路都不可用时保留上一次的有效结果，不覆盖已排好的线路。
+     * 并发调用（如自动刷新进行中用户又点「立即更新」）会合并到同一次任务并共享结果，
+     * 不再直接返回 false 让手动刷新看起来「没反应」。
      */
     suspend fun refresh(context: Context, manual: Boolean = false): Boolean {
-        if (updating) return false
-        updating = true
-        lastError = null
-        val result = withContext(Dispatchers.IO) { runCatching { doRefresh() }.getOrNull() }
-        updating = false
-        if (result == null) {
-            lastError = "更新失败：请检查网络连接"
-            return false
+        val mine = CompletableDeferred<Boolean>()
+        var join: CompletableDeferred<Boolean>? = null
+        var isOwner = false
+        synchronized(refreshLock) {
+            val running = refreshTask
+            if (running != null) {
+                join = running
+            } else {
+                refreshTask = mine
+                updating = true
+                isOwner = true
+            }
         }
-        val usable = result.probes.any { it.ok } || result.apiMirrorProbes.any { it.ok } ||
-            result.apiIpProbes.any { it.ok } || result.apiLatencyMs >= 0
-        if (!usable) {
-            lastError = result.warning ?: "更新失败：所有线路均不可用，继续使用上次结果"
-            return false
+        if (!isOwner) return join!!.await()
+        var ok = false
+        try {
+            lastError = null
+            val result = withContext(Dispatchers.IO) { runCatching { doRefresh() }.getOrNull() }
+            if (result == null) {
+                lastError = "更新失败：请检查网络连接"
+            } else {
+                val usable = result.probes.any { it.ok } || result.apiMirrorProbes.any { it.ok } ||
+                    result.apiIpProbes.any { it.ok } || result.apiLatencyMs >= 0
+                if (!usable) {
+                    lastError = result.warning ?: "更新失败：所有线路均不可用，继续使用上次结果"
+                } else {
+                    mirrors = result.mirrors
+                    ranked = result.probes
+                    apiLatencyMs = result.apiLatencyMs
+                    apiMirrors = result.apiMirrors
+                    apiMirrorRanked = result.apiMirrorProbes
+                    apiIps = result.apiIps
+                    apiIpRanked = result.apiIpProbes
+                    mirrorMeta = result.meta
+                    lastUpdatedAt = System.currentTimeMillis()
+                    networkTag = currentNetworkTag()
+                    source = result.source
+                    configVersion = result.version
+                    lastError = result.warning
+                    persist()
+                    // 测速结果变了，之前运行期记下的线路失败状态一并清零，让新排序生效。
+                    runCatching { GithubApi.clearRouteHealth() }
+                    runCatching { GithubApi.evictConnections() }
+                    apiIpFailUntil.clear()
+                    ok = true
+                }
+            }
+        } finally {
+            synchronized(refreshLock) {
+                updating = false
+                refreshTask = null
+            }
+            mine.complete(ok)
         }
-        mirrors = result.mirrors
-        ranked = result.probes
-        apiLatencyMs = result.apiLatencyMs
-        apiMirrors = result.apiMirrors
-        apiMirrorRanked = result.apiMirrorProbes
-        apiIps = result.apiIps
-        apiIpRanked = result.apiIpProbes
-        lastUpdatedAt = System.currentTimeMillis()
-        networkTag = currentNetworkTag()
-        source = result.source
-        configVersion = result.version
-        lastError = result.warning
-        persist()
-        // 测速结果变了，之前运行期记下的线路失败状态一并清零，让新排序生效。
-        runCatching { GithubApi.clearRouteHealth() }
-        runCatching { GithubApi.evictConnections() }
-        apiIpFailUntil.clear()
-        return true
+        return ok
     }
 
     private data class RemoteConfig(
@@ -497,7 +595,8 @@ object NetworkConfig {
         val version: Int,
         val source: String,
         val apiMirrors: List<String>,
-        val apiIps: List<String>
+        val apiIps: List<String>,
+        val meta: Map<String, MirrorMeta> = emptyMap()
     )
 
     private data class RefreshResult(
@@ -510,7 +609,8 @@ object NetworkConfig {
         val apiLatencyMs: Long,
         val source: String,
         val version: Int,
-        val warning: String?
+        val warning: String?,
+        val meta: Map<String, MirrorMeta> = emptyMap()
     )
 
     private data class ProbeBundle(
@@ -523,19 +623,24 @@ object NetworkConfig {
     private fun doRefresh(): RefreshResult {
         val remote = fetchRemote()
         // 远程配置优先，但不足 MAX_MIRRORS 时用上次列表和内置镜像补足，避免远程只给少量节点时池子变小。
+        // 所有镜像（含远程）都要通过严格校验；等价写法（末尾斜杠、后缀差异）只保留一条。
         val merged = ArrayList<String>()
+        val seenKeys = HashSet<String>()
+        val nextMeta = HashMap<String, MirrorMeta>()
         (remote?.mirrors.orEmpty() + mirrors + DEFAULT_MIRRORS).forEach { item ->
             val v = item.trim()
-            if (merged.size < MAX_MIRRORS && v.startsWith("https://") && v.length <= 200 && v !in merged) {
-                merged.add(v)
-            }
+            if (merged.size >= MAX_MIRRORS) return@forEach
+            if (DownloadStore.accelUrlError(v) != null) return@forEach
+            val key = DownloadStore.canonicalAccel(v)
+            if (!seenKeys.add(key)) return@forEach
+            merged.add(v)
+            nextMeta[v] = remote?.meta?.get(v) ?: mirrorMeta[v] ?: defaultMeta(v)
         }
         val baseList = merged
         val apiMirrorList = (remote?.apiMirrors?.takeIf { it.isNotEmpty() }
             ?: apiMirrors.takeIf { it.isNotEmpty() }
             ?: DEFAULT_API_MIRRORS)
-            .map { it.trim() }
-            .filter { it.startsWith("https://") && it.length <= 200 }
+            .mapNotNull { normalizeApiMirror(it) }
             .distinct()
             .take(6)
         val apiIpList = (remote?.apiIps?.takeIf { it.isNotEmpty() }
@@ -570,7 +675,8 @@ object NetworkConfig {
             apiLatencyMs = bundle.apiLatency,
             source = remote?.source ?: if (lastUpdatedAt > 0) source else "内置默认",
             version = remote?.version ?: configVersion,
-            warning = warning
+            warning = warning,
+            meta = baseList.associateWith { nextMeta[it] ?: defaultMeta(it) }
         )
     }
 
@@ -591,35 +697,66 @@ object NetworkConfig {
         }
     }
 
+    /**
+     * 校验并规范化 API 反代前缀：只接受 https、无账号密码、无模板/查询串、非 GitHub 自身域名，
+     * 并自动补齐末尾斜杠，避免 `前缀 + 接口路径` 拼出无效地址。
+     */
+    private fun normalizeApiMirror(raw: String): String? {
+        val v = raw.trim()
+        if (v.isEmpty() || v.length > 200 || v.contains("@") || v.contains("#") ||
+            v.contains("?") || v.contains("{") || !v.startsWith("https://")
+        ) return null
+        val base = if (v.endsWith("/")) v else "$v/"
+        if (DownloadStore.accelUrlError(base) != null) return null
+        val url = base.toHttpUrlOrNull() ?: return null
+        if (url.query != null || url.fragment != null) return null
+        return base
+    }
+
     private fun fetchOne(url: String): RemoteConfig? {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
             .header("Cache-Control", "no-cache")
             .build()
-        client.newCall(request).execute().use { response ->
+        configClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             val text = response.body?.string() ?: return null
             if (text.length > 64 * 1024) return null
             val obj = JSONObject(text)
             val arr = obj.optJSONArray("mirrors") ?: return null
             val list = ArrayList<String>()
+            val meta = HashMap<String, MirrorMeta>()
             for (i in 0 until arr.length()) {
                 val v = arr.opt(i)
-                val prefix = when (v) {
-                    is String -> v
+                var prefix = ""
+                var itemMeta: MirrorMeta? = null
+                when (v) {
+                    is String -> prefix = v
                     is JSONObject -> {
                         val base = v.optString("base").ifBlank { v.optString("prefix") }
-                        when (v.optString("type")) {
+                        prefix = when (v.optString("type")) {
                             "release" -> base + "#release"
                             "param" -> base + "#param"
                             "noproto" -> base + "#noproto"
                             else -> base
                         }
+                        val scenes = readStringArray(v.optJSONArray("scenes"))
+                            .filter { it == SCENE_DOWNLOAD || it == SCENE_IMAGE }
+                            .toSet()
+                            .ifEmpty { setOf(SCENE_DOWNLOAD) }
+                        val skipHosts = readStringArray(v.optJSONArray("skipHosts"))
+                            .map { it.trim().lowercase() }
+                            .filter { it.isNotEmpty() }
+                            .toSet()
+                        itemMeta = MirrorMeta(scenes, skipHosts)
                     }
                     else -> ""
-                }.trim()
-                if (prefix.startsWith("https://") && prefix.length <= 200) list.add(prefix)
+                }
+                prefix = prefix.trim()
+                if (DownloadStore.accelUrlError(prefix) != null) continue
+                list.add(prefix)
+                if (itemMeta != null) meta[prefix] = itemMeta
             }
             if (list.isEmpty()) return null
             val host = url.toHttpUrlOrNull()?.host ?: ""
@@ -634,11 +771,13 @@ object NetworkConfig {
                 version = obj.optInt("version", 0),
                 source = label,
                 apiMirrors = readStringArray(obj.optJSONArray("api_mirrors"))
-                    .filter { it.startsWith("https://") && it.length <= 200 }
+                    .mapNotNull { normalizeApiMirror(it) }
+                    .distinct()
                     .take(6),
                 apiIps = readStringArray(obj.optJSONArray("api_ips"))
                     .filter { it.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")) }
-                    .take(MAX_API_IPS)
+                    .take(MAX_API_IPS),
+                meta = meta
             )
         }
     }
@@ -675,10 +814,12 @@ object NetworkConfig {
 
     /**
      * 探测单个镜像：只读最多 2KB 即关闭响应，避免不支持 Range 的镜像把整个文件推过来。
+     * 除了状态码与字节数，还校验文件头必须是 ZIP（PK）——测速样本是 APK，
+     * 这样返回 200 拦截页 / 错误页的镜像不会被误判为可用并排到最前。
      * 2KB 只反映可达性和延迟，吞吐由 [measureSpeed] 对前列候选另测。
      */
     private fun probeOne(prefix: String): MirrorProbe {
-        val target = DownloadStore.buildAccelUrl(PROBE, prefix)
+        val target = DownloadStore.buildAccelUrl(DownloadStore.PROBE_RELEASE, prefix)
         val start = System.nanoTime()
         return try {
             val request = Request.Builder()
@@ -687,10 +828,10 @@ object NetworkConfig {
                 .header("User-Agent", UA)
                 .build()
             probeClient.newCall(request).execute().use { response ->
+                val buf = ByteArray(2048)
                 var total = 0
                 response.body?.let { body ->
                     body.byteStream().use { ins ->
-                        val buf = ByteArray(2048)
                         while (total < buf.size) {
                             val n = ins.read(buf, total, buf.size - total)
                             if (n <= 0) break
@@ -698,7 +839,8 @@ object NetworkConfig {
                         }
                     }
                 }
-                val ok = (response.code == 200 || response.code == 206) && total > 0
+                val ok = (response.code == 200 || response.code == 206) && total >= 2 &&
+                    isZipMagic(buf[0], buf[1])
                 MirrorProbe(prefix, if (ok) (System.nanoTime() - start) / 1_000_000 else -1L, ok)
             }
         } catch (_: Exception) {
@@ -706,14 +848,21 @@ object NetworkConfig {
         }
     }
 
+    /** APK / ZIP 文件头 "PK"；用于识别镜像返回的 HTML 拦截页或错误文本。 */
+    private fun isZipMagic(b0: Byte, b1: Byte): Boolean =
+        b0 == 0x50.toByte() && b1 == 0x4B.toByte()
+
     /**
      * 吞吐测速：Range 请求最多 256KB，读满 256KB、或读够 64KB 且已耗时 250ms、或总时长 2 秒即停，
-     * 按实际读到的字节数换算 Mbps。失败或读到的数据太少返回 -1。
+     * 按实际读到的字节数换算 Mbps。失败、文件头不是 ZIP 或读到的数据太少返回 -1。
      */
     private fun measureSpeed(prefix: String): Double {
-        val target = DownloadStore.buildAccelUrl(PROBE, prefix)
+        val target = DownloadStore.buildAccelUrl(DownloadStore.PROBE_RELEASE, prefix)
         val startedAt = System.nanoTime()
         var total = 0
+        var headerOk = false
+        val head = ByteArray(2)
+        var headLen = 0
         try {
             val request = Request.Builder()
                 .url(target)
@@ -728,6 +877,13 @@ object NetworkConfig {
                     while (true) {
                         val n = ins.read(buf)
                         if (n <= 0) break
+                        if (headLen < 2) {
+                            val need = 2 - headLen
+                            val copy = minOf(need, n)
+                            System.arraycopy(buf, 0, head, headLen, copy)
+                            headLen += copy
+                            if (headLen == 2) headerOk = isZipMagic(head[0], head[1])
+                        }
                         total += n
                         val elapsed = (System.nanoTime() - startedAt) / 1_000_000
                         if (total >= SPEED_BYTES) break
@@ -739,6 +895,7 @@ object NetworkConfig {
         } catch (_: Exception) {
             // 已读到的字节仍可给出参考速度
         }
+        if (!headerOk) return -1.0
         if (total < 16 * 1024) return -1.0
         val seconds = ((System.nanoTime() - startedAt) / 1_000_000_000.0).coerceAtLeast(0.05)
         return total * 8.0 / 1_000_000.0 / seconds
@@ -877,8 +1034,47 @@ object NetworkConfig {
             .putInt(KEY_VERSION, configVersion)
             .putLong(KEY_API_LATENCY, apiLatencyMs)
             .putString(KEY_MIRROR_HEALTH, encodeHealth(mirrorHealth))
+            .putString(KEY_MIRROR_META, encodeMeta(mirrorMeta))
             .putLong(KEY_NETWORK_TAG, networkTag)
             .apply()
+    }
+
+    private fun encodeMeta(map: Map<String, MirrorMeta>): String {
+        val arr = JSONArray()
+        map.forEach { (prefix, meta) ->
+            arr.put(
+                JSONObject()
+                    .put("p", prefix)
+                    .put("s", JSONArray(meta.scenes.toList()))
+                    .put("h", JSONArray(meta.skipHosts.toList()))
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun decodeMeta(raw: String?): Map<String, MirrorMeta> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return try {
+            val arr = JSONArray(raw)
+            val out = HashMap<String, MirrorMeta>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val p = o.optString("p")
+                if (p.isBlank()) continue
+                val scenes = readStringArray(o.optJSONArray("s"))
+                    .filter { it == SCENE_DOWNLOAD || it == SCENE_IMAGE }
+                    .toSet()
+                    .ifEmpty { setOf(SCENE_DOWNLOAD) }
+                val skipHosts = readStringArray(o.optJSONArray("h"))
+                    .map { it.trim().lowercase() }
+                    .filter { it.isNotEmpty() }
+                    .toSet()
+                out[p] = MirrorMeta(scenes, skipHosts)
+            }
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
     }
 
     private fun encodeProbes(list: List<MirrorProbe>): String {

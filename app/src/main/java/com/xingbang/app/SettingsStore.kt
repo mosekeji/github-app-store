@@ -23,6 +23,7 @@ object SettingsStore {
     private const val KEY_UPDATE_SOURCE = "update_source"
     private const val KEY_PINNED_MIRROR = "pinned_mirror"
     private const val KEY_SKIPPED_UPDATE = "skipped_update_tag"
+    private const val KEY_AVATAR_ACCEL = "avatar_accel"
 
     private lateinit var prefs: SharedPreferences
     private var initialized = false
@@ -66,6 +67,10 @@ object SettingsStore {
     var skippedUpdateTag by mutableStateOf("")
         private set
 
+    /** 头像经支持的加速镜像并行加载（直连与镜像竞速，均不携带 Token）。 */
+    var avatarAccel by mutableStateOf(true)
+        private set
+
     fun init(context: Context) {
         if (initialized) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -86,6 +91,7 @@ object SettingsStore {
         updateSource = prefs.getString(KEY_UPDATE_SOURCE, "gitee")?.takeIf { it == "github" || it == "gitee" } ?: "gitee"
         pinnedMirror = prefs.getString(KEY_PINNED_MIRROR, "") ?: ""
         skippedUpdateTag = prefs.getString(KEY_SKIPPED_UPDATE, "") ?: ""
+        avatarAccel = prefs.getBoolean(KEY_AVATAR_ACCEL, true)
         initialized = true
     }
 
@@ -164,6 +170,11 @@ object SettingsStore {
     fun updatePinnedMirror(value: String) {
         pinnedMirror = value.trim()
         prefs.edit().putString(KEY_PINNED_MIRROR, pinnedMirror).apply()
+    }
+
+    fun updateAvatarAccel(value: Boolean) {
+        avatarAccel = value
+        prefs.edit().putBoolean(KEY_AVATAR_ACCEL, value).apply()
     }
 
     val normalizedApiBase: String
