@@ -34,7 +34,9 @@ GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是热
 
 ## 技术方案
 
-完整的架构、功能细节、选路与翻译流程、发布流程见 [docs/TECHNICAL_DESIGN.md](./docs/TECHNICAL_DESIGN.md)，内含原理示意图（`docs/tech/`）与界面截图（`docs/screenshots/`）。功能变化时直接同步修订该文档正文。
+完整的架构、功能细节、选路与翻译流程、发布流程见 [docs/TECHNICAL_DESIGN.md](./docs/TECHNICAL_DESIGN.md)，内含原理示意图（`docs/tech/`）与界面截图（`docs/screenshots/`）。
+
+加速方案的总体设计、借鉴的开源项目（FastGithub、github-chinese、gh-proxy 等）、镜像实测记录与后续升级参考见 [docs/ACCELERATION.md](./docs/ACCELERATION.md)。功能变化时直接同步修订上述文档正文。
 
 ## 技术栈
 
@@ -67,6 +69,7 @@ GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是热
 - **断点续传**：同一线路的下载由系统 DownloadManager 负责，网络中断后会从断点继续；切换线路重试时从头下载。
 - **失败恢复**：直连 `api.github.com` 失败时按 IP 记 30 秒失败并只重测 API IP 候选（8 秒节流），成功后清空线路健康记忆；网络切换或测速刷新后丢弃 OkHttp 旧连接。
 - 不内嵌 VPN / 全局代理，不修改系统 hosts 或 DNS。
+- **开源借鉴与持续跟踪**：加速方案的总体结构、各项设计来自哪些开源项目、镜像能力实测与后续优化去哪里参考，统一记录在 [docs/ACCELERATION.md](./docs/ACCELERATION.md)。
 
 ## 下载
 

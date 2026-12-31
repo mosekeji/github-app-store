@@ -337,6 +337,8 @@ app/src/main/
 
 ## 6. 网络与加速
 
+> 加速方案的开源借鉴（FastGithub / github-chinese / gh-proxy 等）、镜像能力实测记录与后续升级参考，见 [ACCELERATION.md](./ACCELERATION.md)。
+
 ![网络请求与加速选路原理](./tech/network-routing.svg)
 
 ### 6.1 API 请求选路
@@ -786,4 +788,5 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
 | 版本检查与双源回退 | `UpdateManager.kt` |
 | 主题、通用组件、头像 | `Theme.kt` / `Components.kt` / `Avatars.kt` |
 | 网络配置资源 | `app/src/main/res/xml/network_security_config.xml`、`network-config.json` |
+| 加速方案的开源借鉴、镜像实测与后续跟踪 | `docs/ACCELERATION.md` |
 | 原理图与界面截图 | `docs/tech/*.svg`、`docs/screenshots/*.png` |
