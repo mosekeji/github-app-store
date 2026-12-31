@@ -1,7 +1,11 @@
 {
-  "version": 4,
+  "version": 5,
   "updatedAt": "2026-12-31",
-  "note": "星榜 App 加速线路配置。mirrors 为下载镜像：base 为前缀（也支持 {url} / {url_raw} 模板），type 可选 release（短路径）/ param（?url=）/ noproto（去掉 https:// 的前缀）；scenes 声明该镜像支持的场景（download 下载 / image 头像图片，默认仅 download）；skipHosts 声明该镜像不转发的目标主机（选源时跳过）。旧版 App 会忽略 scenes / skipHosts 字段。api_mirrors 为匿名只读 API 反代前缀；api_ips 为 api.github.com 候选直连 IP。仅允许 https:// 地址，且不能填 GitHub 自身域名。",
+  "note": "星榜 App 加速线路配置。mirrors 为下载镜像：base 为前缀（也支持 {url} / {url_raw} 模板），type 可选 release（短路径）/ param（?url=）/ noproto（去掉 https:// 的前缀）；scenes 声明该镜像支持的场景（download 下载 / image 头像图片，默认仅 download）；skipHosts 声明该镜像不转发的目标主机（选源时跳过）。旧版 App 会忽略 scenes / skipHosts 字段。api_mirrors 为匿名只读 API 反代前缀；api_ips 为 api.github.com 候选直连 IP。仅允许 https:// 地址，且不能填 GitHub 自身域名。probe 为测速样本，必须是 github.com 域名下的 .apk / .zip 文件；旧版本 App 会忽略该字段。",
+  "probe": {
+    "url": "https://github.com/mosekeji/github-app-store/releases/download/v0.12.3/xingbang-v0.12.3.apk",
+    "note": "测速样本必须是 ZIP/APK，走 GitHub Release 下载链路；远程配置可热更新，App 内置多个兜底样本"
+  },
   "mirrors": [
     {
       "base": "https://gh-proxy.org/",

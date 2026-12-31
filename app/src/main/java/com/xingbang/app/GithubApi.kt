@@ -88,20 +88,99 @@ object GithubApi {
     private val cache = ConcurrentHashMap<String, CacheEntry>()
     private const val CACHE_TTL = 5 * 60 * 1000L
 
-    fun clearCache() {
+    /**
+     * 编译期白名单：只有这些镜像主机允许携带 Authorization。
+     * 远程 network-config.json 新增的镜像即使被填进 api_mirrors，也只能匿名使用，不能接触 Token。
+     */
+    private val TRUSTED_TOKEN_MIRROR_HOSTS = setOf("gh-proxy.org", "gh-proxy.com")
+
+    /** 清除内存缓存；clearDisk=true 用于退出登录 / 切换账号时一并清理磁盘缓存（含私有仓库数据）。 */
+    fun clearCache(clearDisk: Boolean = false) {
         cache.clear()
+        if (clearDisk) ApiDiskCache.clear()
     }
 
-    @Suppress("UNCHECKED_CAST")
-    private fun <T> cached(key: String, force: Boolean, block: () -> T): T {
-        // 把 Token 与 API 地址纳入缓存键：切换账号、填写/清空 Token 或改自定义 API 后自然失效。
-        val scoped = "${SettingsStore.githubToken.hashCode()}|${SettingsStore.normalizedApiBase}|$key"
-        val hit = cache[scoped]
-        if (!force && hit != null && System.currentTimeMillis() - hit.at < CACHE_TTL) return hit.value as T
-        val value = block()
-        cache[scoped] = CacheEntry(value as Any, System.currentTimeMillis())
-        return value
+    private fun scopeKey(url: String): String =
+        "${SettingsStore.githubToken.hashCode()}|${SettingsStore.normalizedApiBase}|$url"
+
+    /** 弱网 / 限流 / 服务端异常时允许回退磁盘旧快照；404、401 等真实结果不回退。 */
+    private fun canUseStale(e: Exception): Boolean = when (e) {
+        is ApiException -> e.status == 0 || e.status == 403 || e.status == 429 || e.status >= 500
+        is IOException -> true
+        else -> false
     }
+
+    /**
+     * 读接口的 L1 内存缓存 + L2 磁盘缓存（ETag / Last-Modified 条件请求）：
+     * - 内存命中（5 分钟内）直接返回；
+     * - 否则带 If-None-Match / If-Modified-Since 请求，304 复用磁盘正文并刷新时间戳；
+     * - 200 重新解析并落盘；非强制刷新时，弱网 / 限流 / 5xx 回退未过期的旧快照。
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun <T : Any> cachedJson(url: String, force: Boolean, parse: (String) -> T): T {
+        // 把 Token 与 API 地址纳入缓存键：切换账号、填写/清空 Token 或改自定义 API 后自然失效。
+        val scope = scopeKey(url)
+        val now = System.currentTimeMillis()
+        if (!force) {
+            val hit = cache[scope]
+            if (hit != null && now - hit.at < CACHE_TTL) return hit.value as T
+        }
+        val disk = ApiDiskCache.read(scope)
+        val headers = if (disk != null) {
+            buildMap {
+                disk.etag?.let { put("If-None-Match", it) }
+                disk.lastModified?.let { put("If-Modified-Since", it) }
+            }
+        } else emptyMap()
+        try {
+            execute(url, headers = headers).use { response ->
+                if (response.code == 304 && disk != null) {
+                    val value = runCatching { parse(disk.body) }.getOrNull()
+                    if (value != null) {
+                        ApiDiskCache.touch(scope)
+                        cache[scope] = CacheEntry(value, System.currentTimeMillis())
+                        return value
+                    }
+                    // 本地缓存损坏：删除后用普通 GET 重取一次，避免每次条件请求都得到 304 却解析失败。
+                    ApiDiskCache.remove(scope)
+                    cache.remove(scope)
+                    execute(url).use { plain ->
+                        check(plain)
+                        val body = plain.body?.string() ?: ""
+                        val parsed = parse(body)
+                        cache[scope] = CacheEntry(parsed, System.currentTimeMillis())
+                        if (plain.code == 200) {
+                            ApiDiskCache.write(scope, body, plain.header("ETag"), plain.header("Last-Modified"))
+                        }
+                        return parsed
+                    }
+                }
+                check(response)
+                val body = response.body?.string() ?: ""
+                val value = parse(body)
+                cache[scope] = CacheEntry(value, System.currentTimeMillis())
+                if (response.code == 200) {
+                    ApiDiskCache.write(scope, body, response.header("ETag"), response.header("Last-Modified"))
+                }
+                return value
+            }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            if (!force && disk != null && !disk.isExpired() && canUseStale(e)) {
+                val fallback = runCatching { parse(disk.body) }.getOrNull()
+                if (fallback != null) return fallback
+                ApiDiskCache.remove(scope)
+            }
+            if (e is ApiException && (e.status == 404 || e.status == 410 || e.status == 401)) {
+                cache.remove(scope)
+                ApiDiskCache.remove(scope)
+            }
+            throw e
+        }
+    }
+
+    /** 仅读取磁盘快照，供界面冷启动时先展示旧数据，再由正常请求刷新。 */
+    private fun diskBody(url: String): String? = ApiDiskCache.read(scopeKey(url))?.body
 
     /**
      * 一条 API 线路：base 为自定义 API 地址或直连地址；prefix=true 时为镜像/反代前缀拼接。
@@ -176,9 +255,15 @@ object GithubApi {
                 Route(prefix.toHttpUrlOrNull()?.host ?: prefix, prefix, true, sendToken = false)
             }
         } else emptyList()
+        // 带 Token 的镜像线路：仅当用户明确开启「经加速线路转发 Token」时启用，
+        // 且只允许编译期白名单内的可信镜像主机；远程配置新增的镜像永远只能匿名使用。
+        // 保留私有接口（如「我的」/user、/user/repos）与写操作经白名单镜像转发的能力，
+        // 否则直连被阻断的网络里账号页与打星、建仓等操作会整体不可用。
         val tokenMirrors = if (hasToken && SettingsStore.tokenViaMirror) {
-            mirrors.map { prefix ->
-                Route("${prefix.toHttpUrlOrNull()?.host ?: prefix}（令牌）", prefix, true, sendToken = true)
+            mirrors.mapNotNull { prefix ->
+                val host = prefix.toHttpUrlOrNull()?.host?.lowercase() ?: return@mapNotNull null
+                if (host !in TRUSTED_TOKEN_MIRROR_HOSTS) return@mapNotNull null
+                Route("$host（令牌）", prefix, true, sendToken = true)
             }
         } else emptyList()
 
@@ -238,13 +323,15 @@ object GithubApi {
     private fun newRequest(
         url: String,
         accept: String = "application/vnd.github+json",
-        tokenOverride: String? = null
+        tokenOverride: String? = null,
+        headers: Map<String, String> = emptyMap()
     ): Request {
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
             .header("Accept", accept)
             .header("X-GitHub-Api-Version", "2022-11-28")
+        headers.forEach { (k, v) -> builder.header(k, v) }
         val token = (tokenOverride ?: SettingsStore.githubToken).trim()
         if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
         return builder.build()
@@ -253,7 +340,8 @@ object GithubApi {
     private fun execute(
         url: String,
         accept: String = "application/vnd.github+json",
-        tokenOverride: String? = null
+        tokenOverride: String? = null,
+        headers: Map<String, String> = emptyMap()
     ): Response {
         val token = (tokenOverride ?: SettingsStore.githubToken).trim()
         val routes = routesFor(url, hasToken = token.isNotEmpty(), write = false)
@@ -263,7 +351,7 @@ object GithubApi {
             val finalUrl = route.resolve(url)
             val routeToken = if (route.sendToken) tokenOverride else ""
             val request = try {
-                newRequest(finalUrl, accept, routeToken)
+                newRequest(finalUrl, accept, routeToken, headers)
             } catch (e: IllegalArgumentException) {
                 throw ApiException(0, "请求地址无效：${e.message ?: finalUrl}")
             }
@@ -440,67 +528,78 @@ object GithubApi {
         return out
     }
 
-    private fun searchRepos(query: String, what: String): List<Repo> {
-        val url = apiUrl(
-            "/search/repositories",
-            "q" to query,
-            "sort" to "stars",
-            "order" to "desc",
-            "per_page" to "30",
-            "page" to "1"
-        )
-        execute(url).use { response ->
-            check(response)
-            val body = response.body?.string() ?: ""
-            val root = try {
-                JSONObject(body)
-            } catch (_: Exception) {
-                throw ApiException(response.code, "返回数据格式异常")
-            }
-            val repos = parseRepos(root.optJSONArray("items"))
-            if (repos.isEmpty() && root.optInt("total_count") == 0) {
-                // 空结果是合法响应，不做特殊处理
-            }
-            return repos
+    private fun searchUrl(query: String): String = apiUrl(
+        "/search/repositories",
+        "q" to query,
+        "sort" to "stars",
+        "order" to "desc",
+        "per_page" to "30",
+        "page" to "1"
+    )
+
+    private fun parseSearchBody(body: String): List<Repo> {
+        val root = try {
+            JSONObject(body)
+        } catch (_: Exception) {
+            throw ApiException(200, "返回数据格式异常")
         }
+        return parseRepos(root.optJSONArray("items"))
     }
 
-    /** 冷启动榜单：按“周期内仍有推送 + 总 Star”筛选排序，不等同于 Star 净增。 */
-    fun rankRepos(categorySlug: String, period: PeriodOption, force: Boolean = false): List<Repo> {
+    private fun searchCached(query: String, force: Boolean): List<Repo> =
+        cachedJson(searchUrl(query), force) { parseSearchBody(it) }
+
+    private fun rankQueries(categorySlug: String, period: PeriodOption): Pair<String, String?> {
         val since = LocalDate.now(ZoneOffset.UTC).minusDays(period.days.toLong()).toString()
         val category = Catalog.categoryBySlug(categorySlug)
-        val query = buildString {
+        val primary = buildString {
             if (category != null) append("topic:").append(category.topic).append(' ')
             append("pushed:>=").append(since).append(' ')
             append("stars:>=").append(period.minStars)
         }
-        return cached("rank:$categorySlug:${period.key}", force) {
-            try {
-                searchRepos(query, "rank")
-            } catch (e: ApiException) {
-                // 分类 Topic 结果不足时回退到全局榜单，避免空列表
-                if (category != null && e.status == 422) {
-                    searchRepos("pushed:>=$since stars:>=${period.minStars}", "rank")
-                } else {
-                    throw e
-                }
-            }
+        val fallback = if (category != null) "pushed:>=$since stars:>=${period.minStars}" else null
+        return primary to fallback
+    }
+
+    /** 冷启动榜单：按“周期内仍有推送 + 总 Star”筛选排序，不等同于 Star 净增。 */
+    fun rankRepos(categorySlug: String, period: PeriodOption, force: Boolean = false): List<Repo> {
+        val (primary, fallback) = rankQueries(categorySlug, period)
+        return try {
+            searchCached(primary, force)
+        } catch (e: ApiException) {
+            // 分类 Topic 结果不足时回退到全局榜单，避免空列表
+            if (fallback != null && e.status == 422) searchCached(fallback, force) else throw e
         }
     }
 
     fun searchRepos(keyword: String, force: Boolean = false): List<Repo> {
         val q = keyword.trim()
-        return cached("search:$q", force) { searchRepos(q, "search") }
+        return searchCached(q, force)
     }
 
-    fun getRepo(owner: String, name: String): Repo {
-        val url = apiUrl("/repos/$owner/$name")
-        execute(url).use { response ->
-            check(response)
-            val body = response.body?.string() ?: ""
-            return parseRepo(JSONObject(body))
+    /** 冷启动快照：只读磁盘缓存，不解网络；无缓存或已损坏返回 null。 */
+    fun rankReposSnapshot(categorySlug: String, period: PeriodOption): List<Repo>? {
+        val (primary, fallback) = rankQueries(categorySlug, period)
+        diskBody(searchUrl(primary))?.let { body ->
+            runCatching { parseSearchBody(body) }.getOrNull()?.let { return it }
         }
+        if (fallback != null) {
+            diskBody(searchUrl(fallback))?.let { body ->
+                runCatching { parseSearchBody(body) }.getOrNull()?.let { return it }
+            }
+        }
+        return null
     }
+
+    fun searchReposSnapshot(keyword: String): List<Repo>? {
+        val q = keyword.trim()
+        if (q.isEmpty()) return null
+        val body = diskBody(searchUrl(q)) ?: return null
+        return runCatching { parseSearchBody(body) }.getOrNull()
+    }
+
+    fun getRepo(owner: String, name: String, force: Boolean = false): Repo =
+        cachedJson(apiUrl("/repos/$owner/$name"), force) { parseRepo(JSONObject(it)) }
 
     /**
      * 关注列表刷新：用短超时客户端查询单个仓库的最新快照，最多尝试两条线路。
@@ -594,35 +693,39 @@ object GithubApi {
     }
 
     fun getReadme(owner: String, name: String, force: Boolean = false): ReadmeDoc? {
-        return cached("readme:$owner/$name", force) { fetchReadme(owner, name) }
+        return try {
+            cachedJson(apiUrl("/repos/$owner/$name/readme"), force) { parseReadmeBody(it) }
+        } catch (e: ApiException) {
+            if (e.status == 404) null else throw e
+        }
     }
 
-    private fun fetchReadme(owner: String, name: String): ReadmeDoc? {
-        val url = apiUrl("/repos/$owner/$name/readme")
-        execute(url).use { response ->
-            if (response.code == 404) return null
-            check(response)
-            val body = response.body?.string() ?: ""
-            val json = JSONObject(body)
-            val fileName = json.optString("name").ifBlank { "README.md" }
-            val content = json.optString("content")
-            val text = if (content.isNotBlank()) {
-                try {
-                    String(Base64.decode(content, Base64.DEFAULT), Charsets.UTF_8)
-                } catch (_: Exception) {
-                    ""
-                }
-            } else {
+    /** 详情页冷启动快照：只读磁盘缓存，网络请求负责后续校验 / 更新。 */
+    fun getReadmeSnapshot(owner: String, name: String): ReadmeDoc? {
+        val body = diskBody(apiUrl("/repos/$owner/$name/readme")) ?: return null
+        return runCatching { parseReadmeBody(body) }.getOrNull()
+    }
+
+    private fun parseReadmeBody(body: String): ReadmeDoc {
+        val json = JSONObject(body)
+        val fileName = json.optString("name").ifBlank { "README.md" }
+        val content = json.optString("content")
+        val text = if (content.isNotBlank()) {
+            try {
+                String(Base64.decode(content, Base64.DEFAULT), Charsets.UTF_8)
+            } catch (_: Exception) {
                 ""
             }
-            val renderable = fileName.endsWith(".md", true) || fileName.endsWith(".markdown", true)
-            return ReadmeDoc(
-                text = text,
-                fileName = fileName,
-                renderable = renderable,
-                htmlUrl = json.str("html_url")
-            )
+        } else {
+            ""
         }
+        val renderable = fileName.endsWith(".md", true) || fileName.endsWith(".markdown", true)
+        return ReadmeDoc(
+            text = text,
+            fileName = fileName,
+            renderable = renderable,
+            htmlUrl = json.str("html_url")
+        )
     }
 
     private fun parseReleases(owner: String, name: String, arr: JSONArray): List<ReleaseInfo> {
@@ -691,32 +794,38 @@ object GithubApi {
         return out
     }
 
-    fun getReleases(owner: String, name: String, defaultBranch: String): List<ReleaseInfo> {
+    fun getReleases(
+        owner: String,
+        name: String,
+        defaultBranch: String,
+        force: Boolean = false
+    ): List<ReleaseInfo> {
         val url = apiUrl("/repos/$owner/$name/releases", "per_page" to "10", "page" to "1")
-        execute(url).use { response ->
-            check(response)
-            val body = response.body?.string() ?: "[]"
+        return cachedJson(url, force) { body ->
             val arr = JSONArray(body)
             val releases = parseReleases(owner, name, arr)
-            if (releases.isNotEmpty()) return releases
-            // 没有任何 Release 时，退回到默认分支源码包，保证仍然有文件可下载
-            val branch = defaultBranch.ifBlank { "main" }.replace(" ", "%20")
-            val source = listOf(
-                ReleaseAsset(-1, "Source code (zip)", 0, "https://github.com/$owner/$name/archive/refs/heads/$branch.zip", null, 0, "application/zip", true),
-                ReleaseAsset(-2, "Source code (tar.gz)", 0, "https://github.com/$owner/$name/archive/refs/heads/$branch.tar.gz", null, 0, "application/gzip", true)
-            )
-            return listOf(
-                ReleaseInfo(
-                    tag = defaultBranch.ifBlank { "main" },
-                    name = "默认分支源码",
-                    publishedAt = null,
-                    prerelease = false,
-                    assets = emptyList(),
-                    sourceAssets = source,
-                    notes = "",
-                    isBranchFallback = true
+            if (releases.isNotEmpty()) {
+                releases
+            } else {
+                // 没有任何 Release 时，退回到默认分支源码包，保证仍然有文件可下载
+                val branch = defaultBranch.ifBlank { "main" }.replace(" ", "%20")
+                val source = listOf(
+                    ReleaseAsset(-1, "Source code (zip)", 0, "https://github.com/$owner/$name/archive/refs/heads/$branch.zip", null, 0, "application/zip", true),
+                    ReleaseAsset(-2, "Source code (tar.gz)", 0, "https://github.com/$owner/$name/archive/refs/heads/$branch.tar.gz", null, 0, "application/gzip", true)
                 )
-            )
+                listOf(
+                    ReleaseInfo(
+                        tag = defaultBranch.ifBlank { "main" },
+                        name = "默认分支源码",
+                        publishedAt = null,
+                        prerelease = false,
+                        assets = emptyList(),
+                        sourceAssets = source,
+                        notes = "",
+                        isBranchFallback = true
+                    )
+                )
+            }
         }
     }
 

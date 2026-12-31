@@ -31,10 +31,6 @@ object DownloadStore {
     private const val MAX_CANDIDATES = 8
     private const val MAX_ACCEL_LENGTH = 200
 
-    /** 与 App 实际下载一致的 Release 资产（走 github.com → 302 objects.githubusercontent.com 链路）。 */
-    const val PROBE_RELEASE =
-        "https://github.com/mosekeji/github-app-store/releases/download/v0.10.0/xingbang-v0.10.0.apk"
-
     private lateinit var prefs: android.content.SharedPreferences
     private var initialized = false
     val tasks = mutableStateListOf<DownloadTask>()
@@ -151,17 +147,19 @@ object DownloadStore {
         val suffix = listOf("#noproto", "#release", "#param").firstOrNull { a.endsWith(it) }
         if (suffix == null && a.contains("#")) return "不支持该 # 后缀，仅支持 #noproto / #release / #param"
         val base = if (suffix != null) a.removeSuffix(suffix) else a
-        val placeholders = Regex("\\{url(?:_raw)?}").findAll(base).toList()
-        if (placeholders.size > 1) return "只能包含一个 {url} 或 {url_raw} 占位符"
-        if (placeholders.isEmpty() && base.contains("{url")) return "占位符写法错误，仅支持 {url} / {url_raw}"
-        val body = if (placeholders.isNotEmpty()) base.substringBefore("{url") else base
+        // 用字面量计数而不用正则：Android 的 ICU 正则要求 `{` 与 `}` 同时转义（`\{url(?:_raw)?\}`），
+        // 写法不对会抛 PatternSyntaxException，既会让输入框校验闪退，也会让刷新直接失败。
+        val placeholderCount = base.split("{url}").size - 1 + (base.split("{url_raw}").size - 1)
+        if (placeholderCount > 1) return "只能包含一个 {url} 或 {url_raw} 占位符"
+        if (placeholderCount == 0 && base.contains("{url")) return "占位符写法错误，仅支持 {url} / {url_raw}"
+        val body = if (placeholderCount > 0) base.substringBefore("{url") else base
         val parsedPrefix = body.toHttpUrlOrNull() ?: return "地址格式无效"
         if (isSelfHost(parsedPrefix.host)) return "不能填写 GitHub 自身域名"
-        if (placeholders.isEmpty() && suffix == null) {
+        if (placeholderCount == 0 && suffix == null) {
             // 纯前缀：去掉末尾斜杠后仍必须是合法地址（避免 "https://" 之类）
             if (parsedPrefix.host.isBlank()) return "地址格式无效"
         }
-        val sample = buildAccelUrl(PROBE_RELEASE, a)
+        val sample = buildAccelUrl(NetworkConfig.sampleProbeUrl(), a)
         val sampleUrl = sample.toHttpUrlOrNull() ?: return "模板套用后的地址无效"
         if (!sampleUrl.host.equals(parsedPrefix.host, ignoreCase = true)) return "模板不能修改目标域名"
         if (isSelfHost(sampleUrl.host)) return "不能填写 GitHub 自身域名"
@@ -174,11 +172,12 @@ object DownloadStore {
             h == "githubusercontent.com" || h.endsWith(".githubusercontent.com")
     }
 
-    fun isValidAccel(raw: String): Boolean = accelUrlError(raw) == null
+    /** 校验失败只返回 false，绝不让 UI 线程因为校验异常闪退。 */
+    fun isValidAccel(raw: String): Boolean = runCatching { accelUrlError(raw) == null }.getOrDefault(false)
 
     /** 等价地址归一（末尾斜杠、后缀与占位符写法套用后相同视为同一线路），用于去重。 */
     fun canonicalAccel(raw: String): String =
-        runCatching { buildAccelUrl(PROBE_RELEASE, raw.trim()) }.getOrDefault(raw.trim())
+        runCatching { buildAccelUrl(NetworkConfig.sampleProbeUrl(), raw.trim()) }.getOrDefault(raw.trim())
 
     fun buildAccelUrl(original: String, accel: String): String {
         val raw = accel.trim()
@@ -564,17 +563,31 @@ data class DownloadStatus(
 )
 
 object AccelTester {
-    /** 与 App 实际下载一致的 release 资产（走 github.com → 302 objects.githubusercontent.com 链路）。 */
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .callTimeout(15, TimeUnit.SECONDS)
         .build()
 
+    private class ProbeTestFailure(message: String, val tryNextProbe: Boolean) : IOException(message)
+
     fun test(accel: String): Result<Long> {
         val a = accel.trim()
         DownloadStore.accelUrlError(a)?.let { return Result.failure(IOException(it)) }
-        val target = DownloadStore.buildAccelUrl(DownloadStore.PROBE_RELEASE, a)
+        var lastError: String = "连接失败"
+        for (probe in NetworkConfig.probeCandidates()) {
+            val outcome = testOne(a, probe)
+            outcome.getOrNull()?.let { return Result.success(it) }
+            val failure = outcome.exceptionOrNull() ?: IOException("测试失败")
+            lastError = failure.message ?: "连接失败"
+            // 连接超时 / 不可达是加速地址本身的问题，换样本只会重复等待；HTTP 错误或返回非 ZIP 才换下一个样本。
+            if (failure !is ProbeTestFailure || !failure.tryNextProbe) break
+        }
+        return Result.failure(IOException(lastError))
+    }
+
+    private fun testOne(a: String, probeUrl: String): Result<Long> {
+        val target = DownloadStore.buildAccelUrl(probeUrl, a)
         return try {
             val request = Request.Builder()
                 .url(target)
@@ -583,12 +596,18 @@ object AccelTester {
                 .build()
             val start = System.nanoTime()
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return Result.failure(IOException("HTTP ${response.code}"))
+                if (!response.isSuccessful) {
+                    return Result.failure(ProbeTestFailure("HTTP ${response.code}", tryNextProbe = true))
+                }
                 val bytes = response.body?.bytes()
-                if (bytes == null || bytes.size < 2) return Result.failure(IOException("返回内容为空"))
-                // 测速样本是 APK，文件头必须是 ZIP（PK），防止把返回拦截页/错误页的地址判成可用。
+                if (bytes == null || bytes.size < 2) {
+                    return Result.failure(ProbeTestFailure("返回内容为空", tryNextProbe = true))
+                }
+                // 测速样本是 APK / ZIP，文件头必须是 ZIP（PK），防止把返回拦截页/错误页的地址判成可用。
                 if (bytes[0] != 0x50.toByte() || bytes[1] != 0x4B.toByte()) {
-                    return Result.failure(IOException("返回内容不是有效文件（可能被拦截或返回了错误页）"))
+                    return Result.failure(
+                        ProbeTestFailure("返回内容不是有效文件（可能被拦截或返回了错误页）", tryNextProbe = true)
+                    )
                 }
                 Result.success((System.nanoTime() - start) / 1_000_000)
             }

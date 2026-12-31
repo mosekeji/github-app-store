@@ -5,6 +5,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -16,7 +19,8 @@ import java.util.concurrent.TimeUnit
  * 版本更新检查：
  * - 每次启动自动检查一次，有新版本时由根界面弹窗提示；
  * - 设置 → 关于 → 版本 可手动检查；
- * - 更新源支持码云（默认，国内更稳）与 GitHub，主源失败时自动尝试另一源。
+ * - 更新源支持码云（默认，国内更稳）与 GitHub：GitHub 源并行竞速官方接口与可信 API 反代，
+ *   主源失败时自动尝试另一源，并在检查结果中注明发生了回退。
  */
 object UpdateManager {
     private const val UA = "Xingbang-UpdateChecker/1.0 (Android)"
@@ -25,11 +29,15 @@ object UpdateManager {
     private const val GITEE_PAGE = "https://gitee.com/mstf/github-app-store/releases/tag"
     private const val GITHUB_PAGE = "https://github.com/mosekeji/github-app-store/releases/tag"
 
+    // 更新检查是轻量请求，超时不宜过长：主源卡住时要尽快交给备用线路，避免用户等半分钟。
     private val client = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(18, TimeUnit.SECONDS)
-        .callTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
         .build()
+
+    /** 编译期可信的 API 反代前缀：GitHub 源在国内网络下用它竞速，不携带 Token。 */
+    private val TRUSTED_GITHUB_MIRRORS = listOf("https://gh-proxy.org/", "https://gh-proxy.com/")
 
     data class UpdateInfo(
         val tag: String,
@@ -137,13 +145,12 @@ object UpdateManager {
         )
     }
 
-    private fun fetch(source: String): UpdateInfo {
-        val url = if (source == "github") GITHUB_LATEST else GITEE_LATEST
+    private fun fetchUrl(url: String, source: String, withToken: Boolean): UpdateInfo {
         val builder = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
             .header("Accept", "application/json")
-        if (source == "github") {
+        if (withToken) {
             val token = runCatching { SettingsStore.githubToken.trim() }.getOrDefault("")
             if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
         }
@@ -158,6 +165,50 @@ object UpdateManager {
             return if (source == "github") parseGithub(json) else parseGitee(json)
         }
     }
+
+    /** GitHub 源候选线路：官方直连（可带 Token）+ 已测速 API 反代 + 编译期可信镜像。 */
+    private fun githubCandidates(): List<Pair<String, Boolean>> {
+        val list = ArrayList<Pair<String, Boolean>>()
+        list.add(GITHUB_LATEST to true)
+        val extra = runCatching { NetworkConfig.apiMirrorOrder() }.getOrDefault(emptyList())
+        (extra + TRUSTED_GITHUB_MIRRORS)
+            .map { it.trim() }
+            .filter { it.startsWith("https://") && !it.contains("api.github.com") }
+            .distinct()
+            .take(4)
+            .forEach { list.add(it.trimEnd('/') + "/" + GITHUB_LATEST to false) }
+        return list
+    }
+
+    /** 并行竞速：取第一条成功返回的有效 Release 信息；全部失败才抛错交给上层回退。 */
+    private suspend fun fetchGithub(): UpdateInfo = coroutineScope {
+        val candidates = githubCandidates()
+        val results = Channel<Result<UpdateInfo>>(candidates.size)
+        val jobs = candidates.map { (url, withToken) ->
+            launch(Dispatchers.IO) {
+                runCatching { results.send(runCatching { fetchUrl(url, "github", withToken) }) }
+            }
+        }
+        try {
+            var winner: UpdateInfo? = null
+            var last: Throwable? = null
+            var remaining = candidates.size
+            while (winner == null && remaining > 0) {
+                remaining--
+                results.receive().fold(
+                    onSuccess = { winner = it },
+                    onFailure = { last = it }
+                )
+            }
+            winner ?: throw (last ?: IOException("GitHub 线路均不可用"))
+        } finally {
+            jobs.forEach { it.cancel() }
+        }
+    }
+
+    private suspend fun fetch(source: String): UpdateInfo =
+        if (source == "github") fetchGithub()
+        else withContext(Dispatchers.IO) { fetchUrl(GITEE_LATEST, "gitee", false) }
 
     private fun versionParts(version: String): List<Int> =
         Regex("\\d+")
@@ -208,7 +259,7 @@ object UpdateManager {
         try {
             for (src in order) {
                 try {
-                    found = withContext(Dispatchers.IO) { fetch(src) }
+                    found = fetch(src)
                     break
                 } catch (e: CancellationException) {
                     throw e
@@ -218,16 +269,19 @@ object UpdateManager {
             }
             val info = found ?: throw (lastError ?: IOException("无法连接更新服务器"))
             val current = BuildConfig.VERSION_NAME
+            // 主源失败自动回退时把原因写清楚，避免「选了 GitHub 却显示来源：码云」被当成开关失效。
+            val fallback = if (info.source != primary)
+                " · ${sourceName(primary)}源不可用，已自动回退${info.sourceLabel}" else ""
             if (isNewer(info.tag, current)) {
                 if (!manual && SettingsStore.skippedUpdateTag == info.tag) {
                     // 用户点过「稍后」：本次不再弹窗，手动检查仍会提示。
-                    lastCheckMessage = "发现新版本 ${info.tag}（已选择稍后）· 来源：${info.sourceLabel}"
+                    lastCheckMessage = "发现新版本 ${info.tag}（已选择稍后）· 来源：${info.sourceLabel}$fallback"
                 } else {
                     pendingUpdate = info
-                    lastCheckMessage = "发现新版本 ${info.tag} · 来源：${info.sourceLabel}"
+                    lastCheckMessage = "发现新版本 ${info.tag} · 来源：${info.sourceLabel}$fallback"
                 }
             } else {
-                lastCheckMessage = "已是最新版本 v$current · 来源：${info.sourceLabel}"
+                lastCheckMessage = "已是最新版本 v$current · 来源：${info.sourceLabel}$fallback"
             }
         } catch (e: CancellationException) {
             throw e

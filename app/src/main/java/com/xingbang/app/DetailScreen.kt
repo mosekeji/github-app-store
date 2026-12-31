@@ -130,8 +130,15 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
         readmeLoading = true
         readmeError = null
         try {
+            // 首次进入先用磁盘快照秒开 README，随后条件请求校验并更新。
+            if (readmeTick == 0 && readme == null) {
+                val snapshot = withContext(Dispatchers.IO) {
+                    GithubApi.getReadmeSnapshot(repo.owner, repo.name)
+                }
+                if (snapshot != null && readme == null) readme = snapshot
+            }
             val doc = withContext(Dispatchers.IO) {
-                // 首次进入用 5 分钟内存缓存（列表已预热过的仓库秒开）；手动重试/下拉刷新强制重取
+                // 首次进入优先命中内存/磁盘缓存；手动重试/下拉刷新强制校验
                 GithubApi.getReadme(repo.owner, repo.name, force = readmeTick > 0)
             }
             readme = doc
@@ -139,8 +146,12 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            readme = null
-            readmeError = e.message ?: "README 加载失败"
+            // 已有旧内容（快照或上一次成功结果）时保留展示，只在首次加载失败时显示错误页。
+            if (readme == null) {
+                readmeError = e.message ?: "README 加载失败"
+            } else if (readmeTick > 0) {
+                Toast.makeText(context, "README 刷新失败：${e.message ?: "请稍后重试"}", Toast.LENGTH_SHORT).show()
+            }
         } finally {
             readmeLoading = false
         }

@@ -99,8 +99,17 @@ fun HomeScreen(
         loading = true
         error = null
         try {
+            // 冷启动/切换分类时先用磁盘里的上一次快照渲染，网络请求返回后再原地刷新（降级为弱网体验兜底）。
+            if (repos.isEmpty()) {
+                val snapshot = withContext(Dispatchers.IO) {
+                    if (searching) GithubApi.searchReposSnapshot(submitted)
+                    else GithubApi.rankReposSnapshot(categorySlug, period)
+                }
+                if (snapshot != null && repos.isEmpty()) repos = snapshot
+            }
             val result = withContext(Dispatchers.IO) {
-                if (searching) GithubApi.searchRepos(submitted) else GithubApi.rankRepos(categorySlug, period)
+                if (searching) GithubApi.searchRepos(submitted, force = refreshing)
+                else GithubApi.rankRepos(categorySlug, period, force = refreshing)
             }
             repos = result
         } catch (e: CancellationException) {

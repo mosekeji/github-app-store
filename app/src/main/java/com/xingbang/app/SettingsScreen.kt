@@ -25,6 +25,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Translate
@@ -33,6 +35,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -315,7 +318,13 @@ fun SettingsScreen() {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
             val apiBaseValid = apiBase.isBlank() ||
                 (apiBase.trim().startsWith("https://") && apiBase.trim().toHttpUrlOrNull() != null)
-            AutoSave(apiBase, enabled = apiBaseValid) { SettingsStore.updateApiBase(it.trim()) }
+            AutoSave(apiBase, enabled = apiBaseValid) {
+                val v = it.trim()
+                if (v != SettingsStore.apiBase) {
+                    SettingsStore.updateApiBase(v)
+                    GithubApi.clearCache(clearDisk = true)
+                }
+            }
             OutlinedTextField(
                 value = apiBase,
                 onValueChange = { apiBase = it },
@@ -333,7 +342,13 @@ fun SettingsScreen() {
                 shape = RoundedCornerShape(14.dp)
             )
             Spacer(Modifier.height(8.dp))
-            AutoSave(token) { if (it.trim() != SettingsStore.githubToken) SettingsStore.updateGithubToken(it.trim()) }
+            AutoSave(token) {
+                val v = it.trim()
+                if (v != SettingsStore.githubToken) {
+                    SettingsStore.updateGithubToken(v)
+                    GithubApi.clearCache(clearDisk = true)
+                }
+            }
             OutlinedTextField(
                 value = token,
                 onValueChange = { token = it },
@@ -356,7 +371,7 @@ fun SettingsScreen() {
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        "默认关闭更安全；开启后令牌会经过公共反代，可能被线路方看到。",
+                        "默认关闭更安全；开启后令牌会经白名单可信镜像（gh-proxy.org / gh-proxy.com）转发，包括账号接口与写操作；远程配置新增的镜像始终匿名，不会收到令牌。",
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -376,7 +391,7 @@ fun SettingsScreen() {
                 summary = "匿名限额 60 次/小时，经常失败建议填写只读 Token",
                 detail = "匿名访问 GitHub 接口限额较低（60 次/小时、搜索 10 次/分钟），经常加载失败时建议填写只读 Token。\n" +
                     "API 请求优先用测速选出的可用 IP 直连（只在本 App 内解析，不改系统 DNS、不装证书）；填写 Token 后，首页、搜索、README 等公开只读请求在直连失败时仍会自动切到匿名公共反代（不携带 Token）。\n" +
-                    "带 Token 的账号/管理请求优先直连或自定义 API 地址；默认不经过公共服务，直连失败时可在上方手动开启「经加速线路转发 Token」。关闭时仅公开只读请求使用匿名线路。"
+                    "带 Token 的账号/管理请求优先直连或自定义 API 地址；默认不经过公共服务。直连失败时可手动开启「经加速线路转发 Token」，开启后所有带令牌请求（含「我的」账号接口、打星、建仓等写操作）仅限编译期白名单内的可信镜像，远程配置新增的镜像不会收到令牌。关闭时仅公开只读请求使用匿名线路。"
             )
         }
 
@@ -426,13 +441,13 @@ fun SettingsScreen() {
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "头像经加速线路加载",
+                        "头像与 README 图片经加速线路加载",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        "头像直连与支持图片的镜像并行竞速，取先返回的有效图片；不携带 Token",
+                        "头像与 README 图片直连与支持图片的镜像并行竞速，取先返回的有效图片；不携带 Token",
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -484,79 +499,101 @@ fun SettingsScreen() {
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
             val ranked = NetworkConfig.ranked
-            SubHead("下载镜像", if (ranked.isEmpty()) "尚未测速" else "按实测速度排序 · ${ranked.size} 条")
-            if (ranked.isEmpty()) {
-                Text(
-                    "尚未测速。点击「立即更新」获取当前可用线路。",
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            } else {
-                val pinned = SettingsStore.pinnedMirror
-                val health = NetworkConfig.mirrorHealthSnapshot()
-                val now = System.currentTimeMillis()
-                Text(
-                    "点右侧「固定」优先使用该镜像；不固定则自动选最快的。连续失败 2 次的镜像会冷却 30 分钟。",
-                    fontSize = 10.5.sp,
-                    lineHeight = 14.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(bottom = 4.dp)
-                )
-                ranked
-                    .sortedWith(compareBy({ !it.ok }, { if (it.ok) it.latencyMs else Long.MAX_VALUE }))
-                    .forEach { probe ->
-                        val host = probe.prefix.substringBefore('#').toHttpUrlOrNull()?.host ?: probe.prefix
-                        val h = health[probe.prefix]
-                        val cooling = h != null && h.until > now
-                        val isPinned = pinned == probe.prefix
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 1.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = host,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (probe.ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = buildString {
-                                        if (probe.ok) {
-                                            append("${probe.latencyMs} ms")
-                                            if (probe.speedMbps > 0) {
-                                                append(" · ")
-                                                append(String.format(Locale.US, "%.1f", probe.speedMbps))
-                                                append(" Mbps")
-                                            }
-                                            append(" · ")
-                                            append(NetworkConfig.sceneLabel(probe.prefix))
-                                            if (cooling) append(" · 连续失败 ${h?.fails ?: 0} 次，冷却中")
-                                        } else {
-                                            append("不可用")
-                                        }
-                                    },
-                                    fontSize = 10.5.sp,
-                                    color = if (!probe.ok || cooling) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            TextButton(
-                                onClick = {
-                                    SettingsStore.updatePinnedMirror(if (isPinned) "" else probe.prefix)
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            var mirrorsExpanded by remember { mutableStateOf(false) }
+            val mirrorSummary = if (ranked.isEmpty()) "尚未测速" else
+                "${ranked.count { it.ok }}/${ranked.size} 条可用" +
+                    if (mirrorsExpanded) " · 按实测速度排序" else " · 点右侧展开"
+            SubHead(
+                "下载镜像",
+                mirrorSummary,
+                action = {
+                    IconButton(
+                        onClick = { mirrorsExpanded = !mirrorsExpanded },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (mirrorsExpanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                            contentDescription = if (mirrorsExpanded) "收起下载镜像列表" else "展开下载镜像列表",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            )
+            if (mirrorsExpanded) {
+                if (ranked.isEmpty()) {
+                    Text(
+                        "尚未测速。点击「立即更新」获取当前可用线路。",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    val pinned = SettingsStore.pinnedMirror
+                    val health = NetworkConfig.mirrorHealthSnapshot()
+                    val now = System.currentTimeMillis()
+                    Text(
+                        "点右侧「固定」优先使用该镜像；不固定则自动选最快的。连续失败 2 次的镜像会冷却 30 分钟。",
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                    ranked
+                        .sortedWith(compareBy({ !it.ok }, { if (it.ok) it.latencyMs else Long.MAX_VALUE }))
+                        .forEach { probe ->
+                            val host = probe.prefix.substringBefore('#').toHttpUrlOrNull()?.host ?: probe.prefix
+                            val h = health[probe.prefix]
+                            val cooling = h != null && h.until > now
+                            val isPinned = pinned == probe.prefix
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    if (isPinned) "使用中" else "固定",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = if (isPinned) FontWeight.Bold else FontWeight.Normal
-                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = host,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (probe.ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            if (probe.ok) {
+                                                append("${probe.latencyMs} ms")
+                                                if (probe.speedMbps > 0) {
+                                                    append(" · ")
+                                                    append(String.format(Locale.US, "%.1f", probe.speedMbps))
+                                                    append(" Mbps")
+                                                }
+                                                append(" · ")
+                                                append(NetworkConfig.sceneLabel(probe.prefix))
+                                                if (cooling) append(" · 连续失败 ${h?.fails ?: 0} 次，冷却中")
+                                            } else {
+                                                append("不可用")
+                                            }
+                                        },
+                                        fontSize = 10.5.sp,
+                                        color = if (!probe.ok || cooling) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        SettingsStore.updatePinnedMirror(if (isPinned) "" else probe.prefix)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Text(
+                                        if (isPinned) "使用中" else "固定",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (isPinned) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
                             }
                         }
-                    }
+                }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
             val accelValid = accel.isBlank() || DownloadStore.isValidAccel(accel)
@@ -708,7 +745,9 @@ fun SettingsScreen() {
                     label = { Text("自定义 API", fontSize = 11.5.sp) }
                 )
             }
-            if (SettingsStore.translateEngine != Translator.E_GOOGLE) {
+            // 自定义配置只在选中「自定义 API」时出现；「自动」与「Google 免费」不需要这些输入，
+            // 已保存的值仍保留给自动模式在后台优先使用。
+            if (SettingsStore.translateEngine == Translator.E_CUSTOM) {
                 Spacer(Modifier.height(6.dp))
                 AutoSave(trBase) { SettingsStore.updateTranslateApiBase(it.trim()) }
                 OutlinedTextField(
@@ -731,7 +770,7 @@ fun SettingsScreen() {
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("API Key（可选）") },
                     supportingText = {
-                        Text("填写后「自动」模式会优先用它翻译，质量更稳定；留空则使用免费接口兜底。仅保存在本机。", fontSize = 11.sp)
+                        Text("仅保存在本机；留空则无法调用自定义接口。切回「自动」后，已填写的接口仍会作为优先线路使用。", fontSize = 11.sp)
                     },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -937,7 +976,7 @@ fun SettingsScreen() {
                 modifier = Modifier.padding(top = 8.dp)
             )
             Text(
-                "默认码云，国内访问更稳定；GitHub 接口可能受网络或匿名限流影响，失败时会自动尝试另一来源。",
+                "默认码云，国内访问更稳定；选 GitHub 时会同时请求官方接口与可信加速线路，取先返回的结果。主源不可用时自动回退另一来源，并在检查结果中注明回退原因。",
                 fontSize = 11.sp,
                 lineHeight = 15.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1015,7 +1054,7 @@ private fun SectionHead(
 }
 
 @Composable
-private fun SubHead(title: String, trailing: String? = null) {
+private fun SubHead(title: String, trailing: String? = null, action: (@Composable () -> Unit)? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1046,7 +1085,10 @@ private fun SubHead(title: String, trailing: String? = null) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        } else if (action != null) {
+            Spacer(Modifier.weight(1f))
         }
+        action?.invoke()
     }
 }
 

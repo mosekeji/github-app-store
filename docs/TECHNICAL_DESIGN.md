@@ -1,6 +1,6 @@
 # GitHub 星榜 技术方案
 
-> **文档约定**：本文档描述 App 当前版本（`0.12.3`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
+> **文档约定**：本文档描述 App 当前版本（`0.12.4`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
 >
 > 文中原理示意图位于 `docs/tech/`，界面截图为真实界面（预置演示数据）位于 `docs/screenshots/`。
 
@@ -233,19 +233,19 @@
 2. **下载线路**（副标题「下载镜像 · 测速 · 自定义代理」）
    - “自动选择加速线路”开关（`mirrorsEnabled`）；下方状态行显示「N/M 条可用 · MM-dd HH:mm 更新 · 来源 xxx」与“立即更新”按钮（手动触发 `NetworkConfig.refresh(context, manual = true)`，与进行中的刷新自动合并）。
    - “头像经加速线路加载”开关（`avatarAccel`，默认开启）：头像直连与支持图片的镜像并行竞速。
-   - “下载镜像”列表：按实测速度排序，展示 host、延迟、吞吐（Mbps）、支持场景（下载 / 下载 · 头像）与冷却状态；每行右侧「固定 / 使用中」可手动固定镜像。
+   - “下载镜像”列表：小标题右侧有折叠按钮，**默认折叠**（折叠态显示「N/M 条可用 · 点右侧展开」），展开后按实测速度排序，展示 host、延迟、吞吐（Mbps）、支持场景（下载 / 下载 · 头像）与冷却状态；每行右侧「固定 / 使用中」可手动固定镜像。
    - “下载加速代理地址（可选）”输入框：支持前缀、`#noproto`、`#release`、`#param` 与 `{url}` / `{url_raw}` 模板；只作用于 Release 文件下载；保存前经严格校验（https、≤200 字符、无账号密码、非 GitHub 自身域名、最多一个占位符且不改变目标域名），并附带“测试加速地址”按钮调用 `AccelTester.test(accel)`（同时校验返回文件头为 ZIP）。
    - 说明折叠：启动拉取 `network-config.json`、场景化选源、测速缓存、冷却与自定义代理规则。
 3. **项目汉化**（副标题「README 与项目描述自动译为中文」）
    - “自动翻译非中文项目”总开关（`translateEnabled`）；“列表描述也翻译”（`translateListDesc`）；
-   - 引擎 chips：自动（推荐）/ Google 免费 / 自定义 API；自定义或自动模式可填翻译接口地址、API Key、模型名称；“测试翻译”按钮；缓存条数与“清空缓存”。
+   - 引擎 chips：自动（推荐）/ Google 免费 / 自定义 API；**只有选中「自定义 API」才显示**翻译接口地址、API Key、模型名称三个输入框（自动模式仍会读取已保存的值作为优先线路）；“测试翻译”按钮；缓存条数与“清空缓存”。
 4. **存储与下载**（副标题「仅 Wi-Fi 下载 · 保存位置」）
    - “仅 Wi-Fi 下载”开关（`wifiOnly`）：开启后 `DownloadManager.Request.setAllowedOverMetered(false)`；
    - “保存位置”：`Download/星榜`。
 5. **关于**（副标题「版本 · 更新源与免责声明」）
-   - 版本行显示 `版本名 · GitHub 星榜`（如 `0.12.3 · GitHub 星榜`）；
+   - 版本行显示 `版本名 · GitHub 星榜`（如 `0.12.4 · GitHub 星榜`）；
    - “检查更新”行：展示 `UpdateManager.lastCheckMessage`（失败为红色），检查中显示进度圈；点击执行 `UpdateManager.check(manual = true)`；
-   - “更新源” chips：**码云（推荐，默认）** / GitHub，切换后写入 `SettingsStore.updateSource` 并清空旧检查结果；
+   - “更新源” chips：**码云（推荐，默认）** / GitHub，切换后写入 `SettingsStore.updateSource` 并清空旧检查结果；选 GitHub 时并行竞速官方接口与可信 API 反代，主源不可用时自动回退并注明原因；
    - 说明折叠：更新包下载方式与免责声明。
 
 ### 3.8 版本更新
@@ -328,9 +328,9 @@ app/src/main/
 | --- | --- | --- |
 | 下载任务 | `xingbang_downloads` / `tasks` | 任务 JSON 数组（`id`、`owner`、`repo`、`tag`、`fileName`、`size`、`url`、`sha256`、`relativePath`、`createdAt`、`candidates`、`attempt`） |
 | 项目关注 | `xingbang_follows` / `items` | `Repo` 快照 JSON 数组（按最近更新时间倒序，最多 200 条；字段同 `Repo`，缺失字段回退默认值，无法解析的记录忽略） |
-| 网络测速结果 | `NetworkConfig` 内部 SharedPreferences | 镜像列表与排序、镜像吞吐 `spd`、镜像失败计数与冷却时间、镜像能力元数据（场景 scenes 与跳过主机 skipHosts）、API 反代列表与排序、候选 IP 与排序、API 延迟、更新时间、来源、配置版本、网络标识（切换 Wi-Fi / 移动网络后缓存失效）；API IP 请求期失败标记只存内存 30 秒，不持久化 |
+| 网络测速结果 | `NetworkConfig` 内部 SharedPreferences（含 `mirror_meta` 与 `probe`） | 镜像列表与排序、镜像吞吐 `spd`、镜像失败计数与冷却时间、镜像能力元数据（场景 scenes 与跳过主机 skipHosts）、API 反代列表与排序、候选 IP 与排序、API 延迟、更新时间、来源、配置版本、网络标识（切换 Wi-Fi / 移动网络后缓存失效）；API IP 请求期失败标记只存内存 30 秒，不持久化 |
 | 翻译缓存 | 内存 `LinkedHashMap`（LRU 1200 条）+ `filesDir/translate_cache/`（SHA-1 文件名，最多 900 个） | 文本 → 译文 |
-| API 响应缓存 | 进程内存 | 榜单、搜索、README 等，TTL 5 分钟 |
+| API 响应缓存 | 进程内存 + `filesDir/api_cache/` | 榜单、搜索、README 等；内存 TTL 5 分钟，磁盘 7 天 / 120 条 / 12MB，条件请求 304 复用正文 |
 | 下载文件 | `Download/星榜/<owner>/<repo>/<tag>/<fileName>` | 公共下载目录 |
 
 ---
@@ -348,7 +348,7 @@ app/src/main/
 1. **自定义 API 地址**：`SettingsStore.normalizedApiBase` 非空且以 `https://` 开头时，将 canonical URL 的 scheme/host/port/path 替换为该地址，可信且可携带 Token。
 2. **直连 `api.github.com`**：使用应用内 DNS（优先返回启动测速通过的候选 IP），可携带 Token。
 3. **匿名公共 API 反代**（仅当 `!write` 且接口不属于用户/私有类 API 时）：把 `https://api.github.com` 前缀替换为反代前缀，**不携带 Token**。
-4. **Token 公共反代**（仅当已填写 Token 且 `tokenViaMirror == true` 时）：同上，但允许携带 Token。
+4. **Token 公共反代**（仅当已填写 Token 且 `tokenViaMirror == true` 时）：同上但允许携带 Token，且**仅限编译期白名单 `TRUSTED_TOKEN_MIRROR_HOSTS`（`gh-proxy.org` / `gh-proxy.com`）**；远程配置新增的镜像只能匿名使用。开启后账号接口与写操作也可使用该白名单线路。
 
 随后按以下规则排序：
 
@@ -371,7 +371,7 @@ app/src/main/
 
 **公开只读与私有接口的区分**：`/user`、`/notifications`、`/applications`、`/app/`、`/installation`、`/gists` 前缀统一视为私有接口，即使 GET 也不走匿名反代。
 
-**响应缓存**：`cached(key, force)` 用 `ConcurrentHashMap` 保存榜单、搜索、README 等结果，TTL 5 分钟；下拉刷新 / 重试传 `force = true`；写操作成功后调用 `GithubApi.clearCache()`；切换 Token 转发开关也会清空缓存。
+**响应缓存**：两级结构。L1 为 `ConcurrentHashMap` 内存缓存（TTL 5 分钟）；L2 为 `ApiDiskCache` 磁盘缓存（`filesDir/api_cache`，最多 120 条 / 12MB / 单条 2MB / 7 天过期），缓存键包含 Token 哈希与自定义 API 地址，切换账号或改地址后自然失效。`cached(scope, force, disk, parse, block)` 对榜单、搜索、README、Release 列表与仓库详情发送 `If-None-Match` / `If-Modified-Since` 条件请求：304 时解析磁盘正文并刷新时间戳，200 时写入正文与 ETag / Last-Modified；断网、限流或 5xx 且磁盘数据未过期时回退旧数据。首页与详情页先读磁盘快照展示（stale-while-revalidate），后台再条件更新。下拉刷新传 `force = true` 强制重取；写操作成功、登录 / 退出 / 切换 Token / 修改 API 地址、切换 Token 转发开关时调用 `GithubApi.clearCache()` 同时清空内存与磁盘。
 
 ### 6.2 应用内 DNS 与优选 IP
 
@@ -390,11 +390,12 @@ app/src/main/
    - `https://raw.githubusercontent.com/mosekeji/github-app-store/main/network-config.json`
    - `https://cdn.jsdelivr.net/gh/mosekeji/github-app-store@main/network-config.json`
 
-   配置格式（仓库根目录 `network-config.json`，version 4）：
+   配置格式（仓库根目录 `network-config.json`，version 5）：
 
    ```json
    {
-     "version": 4,
+     "version": 5,
+     "probe": { "url": "https://github.com/.../releases/download/v0.12.3/xingbang-v0.12.3.apk" },
      "mirrors": [
        { "base": "https://gh-proxy.org/", "scenes": ["download", "image"] },
        { "base": "https://github.chenc.dev/", "type": "noproto", "scenes": ["download"] }
@@ -405,7 +406,7 @@ app/src/main/
    }
    ```
 
-   校验规则：响应体不超过 64KB（配置请求单独使用 3s / 4s / 5s 短超时）；`mirrors` 每项支持字符串前缀或对象 `{"base","type":"release|param|noproto","scenes":[...],"skipHosts":[...]}`（旧版本忽略对象新增字段）；所有下载镜像必须通过 `DownloadStore.accelUrlError` 严格校验（https、≤200 字符、无空白与账号密码、非 github.com / githubusercontent.com 自身域名、最多一个占位符且套用示例链接后域名不变）；`scenes` 只接受 `download` / `image`，缺省仅 `download`；`skipHosts` 为不转发的目标主机列表（选源时跳过）；`api_mirrors` 规范化后必须是纯 https 前缀（自动补末尾 `/`，不含查询串 / 模板 / 自身域名）；`api_ips` 必须匹配 IPv4 字面量；最多合并 16 个下载镜像、6 个 API 反代、16 个候选 IP。等价镜像（末尾斜杠、后缀、占位符套用后相同）只保留一条。任一字段缺失时回退到上次成功结果，再回退到内置默认列表（8 个下载镜像）。
+   校验规则：响应体不超过 64KB（配置请求单独使用 3s / 4s / 5s 短超时）；`mirrors` 每项支持字符串前缀或对象 `{"base","type":"release|param|noproto","scenes":[...],"skipHosts":[...]}`（旧版本忽略对象新增字段）；所有下载镜像必须通过 `DownloadStore.accelUrlError` 严格校验（https、≤200 字符、无空白与账号密码、非 github.com / githubusercontent.com 自身域名、最多一个占位符且套用示例链接后域名不变）；`scenes` 只接受 `download` / `image`，缺省仅 `download`；`skipHosts` 为不转发的目标主机列表（选源时跳过）；`api_mirrors` 规范化后必须是纯 https 前缀（自动补末尾 `/`，不含查询串 / 模板 / 自身域名）；`api_ips` 必须匹配 IPv4 字面量；最多合并 16 个下载镜像、6 个 API 反代、16 个候选 IP。等价镜像（末尾斜杠、后缀、占位符套用后相同）只保留一条；`probe` 只接受 `github.com` 域下 `.apk` / `.zip` 的 https 样本地址，未配置或失效时使用内置兜底样本列表，某轮全部失败时自动轮换下一个样本重测（`probeCandidatesInternal`）。任一字段缺失时回退到上次成功结果，再回退到内置默认列表（8 个下载镜像）。
 
 2. **缓存与重测策略**：
    - 测速结果 TTL：完整成功 6 小时，降级（部分失败）15 分钟；`ensureFresh` 发现缓存新鲜时只在后台拉取远端配置比对 `version`，版本未变直接复用缓存，不再测速；
@@ -428,13 +429,13 @@ app/src/main/
    - 每次成功后持久化到 SharedPreferences，下次启动先加载缓存，再按 TTL 决定是否刷新；
    - 若全部下载镜像不可用则给出 warning；若 API 直连与所有反代均不可用则提示检查网络。
 
-客户端超时：远程配置请求 connect 3s / read 4s / call 5s；探测客户端 connect 4s / read 5s / call 7s；单个探测失败不会阻塞整体刷新。
+客户端超时：远程配置请求 connect 3s / read 4s / call 5s；探测客户端 connect 4s / read 5s / call 7s；单个探测失败不会阻塞整体刷新。`doRefresh` 的四路探测各自 `runCatching` 兜底，任何一路意外异常不会让「立即更新」整体失败；`refresh()` 会把具体异常原因带到 `lastError`，便于定位。
 
 ### 6.4 Token 处理与安全
 
 - Token 只保存在本机 `SharedPreferences`，不写入日志、不上传到除 GitHub 之外的任何服务（除用户主动开启的 Token 转发线路）。
 - 带 Token 的公开只读请求（如首页、搜索、README）：仍可作为匿名请求走公共反代（反代线路 `sendToken = false`），避免直连失败时整个应用不可用。
-- 带 Token 的账号 / 私有请求：默认只走直连与自定义 API；`tokenViaMirror` 默认关闭；手动开启后若直连不通会改走公共反代，设置页明确告知“令牌可能被线路方看到”。关闭时不生成 Token 反代线路。
+- 带 Token 的账号 / 私有请求：默认只走直连与自定义 API；`tokenViaMirror` 默认关闭；手动开启后若直连不通会改走公共反代，**但仅限编译期 host 白名单**（`gh-proxy.org` / `gh-proxy.com`），远程热更新新增的镜像不会收到令牌，设置页明确告知“令牌可能被线路方看到”。关闭时不生成 Token 反代线路。
 - 匿名只读反代不会携带 Authorization 头；代码中通过 `Route.sendToken` 在构造请求时决定是否附加 Token，匿名线路强制使用空 Token。
 - 代码中不硬编码任何令牌或密钥（发布、测试所用凭据均来自本地临时文件，不进入仓库）。
 
@@ -531,6 +532,7 @@ app/src/main/
   - HTML 内置：
     - `marked.min.js` 解析 Markdown（`gfm: true, breaks: false`），`DOMPurify` 净化后写入 `#content`；脚本中的 `</script` 与 `</` 做转义，Markdown 文本用 `JSONObject.quote` 注入，避免闭合标签注入；
     - 相对链接改写为 `https://github.com/{owner}/{repo}/blob/{branch}/…`（锚点 `#` 除外）；图片加 `loading="lazy"`，加载失败隐藏；
+    - `WebViewClient.shouldInterceptRequest` 接入 `ReadmeImageLoader`：仅拦截 `raw.githubusercontent.com`、`github.com/user-attachments/`、`user-images.githubusercontent.com`，直连与至多两个 `image` 场景镜像并行竞速，校验 PNG/JPEG/GIF/WebP/BMP/SVG 文件头、单张 5MB，并有内存 8MB / 磁盘 150 张（20MB）缓存；未命中或全部失败返回 `null` 由 WebView 走原链接，全程不携带 Token；
     - 解析脚本异常时（极旧 WebView）退回显示 `<pre>` 原文并给出提示文案；
     - 非 Markdown 的 README 直接以提示 + `<pre>` 转义文本展示；
     - 内联 CSS 定义标题、段落、代码块、引用、表格、图片等排版，浅色/深色各一套颜色。
@@ -618,7 +620,7 @@ app/src/main/
 - **触发**：启动时 `UpdateManager.check(manual = false)`；设置页点击“检查更新”时 `check(manual = true)`。`checking` 为真时直接返回，防止并发重复检查。
 - **更新源**：`SettingsStore.updateSource`，默认 `gitee`（码云），可选 `github`。按“主源 → 备选源”的顺序尝试，主源网络失败、限流或解析失败自动切换另一源，两个都失败才报错。
   - 码云：`GET https://gitee.com/api/v5/repos/mstf/github-app-store/releases/latest`
-  - GitHub：`GET https://api.github.com/repos/mosekeji/github-app-store/releases/latest`；若已填写 Token，则附带 `Authorization: Bearer …` 提高配额。
+  - GitHub：`GET https://api.github.com/repos/mosekeji/github-app-store/releases/latest`；**并行竞速**官方直连（若已填写 Token 则附带 `Authorization: Bearer …`）、`NetworkConfig.apiMirrorOrder()` 中已测速的反代与编译期可信镜像（`gh-proxy.org` / `gh-proxy.com`，不带 Token），取第一条成功返回的有效 Release 信息，避免国内网络下死等直连；更新检查客户端 connect 5s / read 8s / call 12s。
 - **解析**：读取 `tag_name`、`name`、`body`、`assets[]`：
   - 码云：取首个 `.apk` 资产（优先文件名含“星榜”或 `xingbang` 的），URL 取 `browser_download_url` 或 `download_url`；
   - GitHub：取首个 `xingbang` 命名字样的 `.apk` 资产，页面地址取 `html_url`；
@@ -627,7 +629,7 @@ app/src/main/
 - **提示文案**：
   - 手动检查开始：`正在检查更新…`（并显示进度圈）；
   - 有新版本：`发现新版本 {tag} · 来源：码云/GitHub`；
-  - 无新版本：`已是最新版本 v{当前版本} · 来源：…`；
+  - 无新版本：`已是最新版本 v{当前版本} · 来源：…`；若发生主源回退，追加 ` · {主源}源不可用，已自动回退{实际来源}`，避免「选了 GitHub 却显示码云」被误判为开关失效；
   - 手动检查失败：`检查失败：{friendly(e)}`（如“网络连接失败，请检查网络或切换更新源”/“网络异常，请稍后重试”）；
   - 启动检查失败：静默，不写错误提示，不打扰用户。
 - 设置页切换更新源时清空 `lastCheckMessage`，避免显示旧来源的结果。
@@ -660,7 +662,7 @@ app/src/main/
 每次发版按以下顺序执行，技术要求与发布物保持一致：
 
 1. 修改 `app/build.gradle.kts` 中的 `versionCode`（递增）与 `versionName`；
-2. 同步更新本文档中受影响的章节与 `README.md`（**直接改写正文，不追加更新日志式条目**），如有网络配置变化同步提交 `network-config.json`；
+2. 同步更新本文档中受影响的章节、`docs/ACCELERATION.md` 与 `README.md`（**直接改写正文，不追加更新日志式条目**），如有网络配置变化同步提交 `network-config.json`（含 `version` 与 `probe` 样本）；
 3. `./gradlew assembleRelease` 生成 APK；
 4. 提交并推送代码，打同名标签（如 `v0.10.0`）到 GitHub 与码云；
 5. 在两个平台创建同名 Release：GitHub 上传 `xingbang-v{版本}.apk`，码云上传 `GitHub星榜-v{版本}.apk`，填写更新说明；
@@ -761,6 +763,7 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
 | 仅支持 GitHub 公开资源 | 不提供 Issue / PR / Gist 浏览，不提供推送通知 |
 | Release 仅列最近 10 条 | 可按需增加“加载更多” |
 | 更新安装 | 走系统安装器，需要用户确认；不提供静默自更新 |
+| 大文件分段并发下载 | 已评估但暂缓：镜像 Range / 206 支持不一，优先做单流断点续传与跨线路校验；切换线路后仍从 0 重新下载 |
 | 签名 | 发布包仍使用 debug 签名，正式分发前需替换为正式 keystore |
 | 关注仅为本地列表 | 最多 200 个项目；进入关注页自动刷新快照（10 分钟节流，受 API 额度限制），离线时展示本地快照；不跨设备同步，不提供“全部清空”，需逐个取消关注 |
 

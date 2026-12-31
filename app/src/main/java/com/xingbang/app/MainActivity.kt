@@ -51,11 +51,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         CrashLog.install(applicationContext)
         SettingsStore.init(applicationContext)
+        ApiDiskCache.init(applicationContext)
         DownloadStore.init(applicationContext)
         FollowStore.init(applicationContext)
         NetworkConfig.init(applicationContext)
         Translator.init(applicationContext)
         AvatarLoader.init(applicationContext)
+        ReadmeImageLoader.init(applicationContext)
         setContent {
             XingbangTheme {
                 XingbangApp()

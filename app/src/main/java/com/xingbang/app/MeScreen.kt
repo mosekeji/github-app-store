@@ -218,7 +218,7 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
                 onLoggedIn = { reloadKey++ },
                 onLogout = {
                     SettingsStore.updateGithubToken("")
-                    GithubApi.clearCache()
+                    GithubApi.clearCache(clearDisk = true)
                     resetAccount()
                 }
             )
@@ -254,7 +254,7 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
                     item(key = "profile") {
                         ProfileCard(user = user, repoCount = if (hasMore) null else repos.size, onLogout = {
                             SettingsStore.updateGithubToken("")
-                            GithubApi.clearCache()
+                            GithubApi.clearCache(clearDisk = true)
                             resetAccount()
                             Toast.makeText(context.applicationContext, "已退出 GitHub 账号", Toast.LENGTH_SHORT).show()
                         })
@@ -541,7 +541,7 @@ private fun LoginView(authError: String?, onLoggedIn: () -> Unit, onLogout: () -
                             try {
                                 withContext(Dispatchers.IO) { GithubApi.getViewer(input.trim()) }
                                 SettingsStore.updateGithubToken(input.trim())
-                                GithubApi.clearCache()
+                                GithubApi.clearCache(clearDisk = true)
                                 input = ""
                                 Toast.makeText(context.applicationContext, "登录成功", Toast.LENGTH_SHORT).show()
                                 onLoggedIn()

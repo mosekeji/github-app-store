@@ -7,6 +7,7 @@ import android.net.Uri
 import android.text.TextUtils
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -54,6 +55,19 @@ fun ReadmeWebView(
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 setBackgroundColor(if (dark) 0xFF111A2B.toInt() else 0xFFFFFFFF.toInt())
                 webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                        if (request == null || request.isForMainFrame) return null
+                        if (!request.method.equals("GET", ignoreCase = true)) return null
+                        val uri = request.url ?: return null
+                        if (uri.scheme != "https") return null
+                        // 仅 GitHub 图片主机经镜像竞速加载；外部图床保持 WebView 直连。
+                        return try {
+                            ReadmeImageLoader.responseFor(uri.toString())
+                        } catch (_: Exception) {
+                            null
+                        }
+                    }
+
                     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                         val uri = request?.url ?: return false
                         val scheme = uri.scheme?.lowercase()

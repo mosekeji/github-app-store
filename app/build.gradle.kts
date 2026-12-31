@@ -12,8 +12,8 @@ android {
         applicationId = "com.xingbang.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.12.3"
+        versionCode = 19
+        versionName = "0.12.4"
     }
 
     buildTypes {

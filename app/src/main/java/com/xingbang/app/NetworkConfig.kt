@@ -54,6 +54,7 @@ object NetworkConfig {
     private const val KEY_MIRROR_HEALTH = "mirror_health"
     private const val KEY_NETWORK_TAG = "network_tag"
     private const val KEY_MIRROR_META = "mirror_meta"
+    private const val KEY_PROBE_URL = "probe_url"
 
     /** 镜像能力场景：下载加速 / 图片（头像）加速；远程配置可为每个镜像单独声明。 */
     const val SCENE_DOWNLOAD = "download"
@@ -78,7 +79,21 @@ object NetworkConfig {
         "https://ghproxy.monkeyray.net/"
     )
 
-    /** api_mirrors/api_ips 见下方；下载测速统一使用 [DownloadStore.PROBE_RELEASE]。 */
+    /**
+     * 测速样本的编译期兜底（按顺序轮换）：必须是 ZIP/APK，走 github.com 文件下载链路，
+     * 这样可以同时验证镜像是否转发 Release 资产（302 到 objects）与 archive 压缩包。
+     * 远程 network-config.json 的 probe 字段可热更新首选样本；全部失败时依次换下一个再测。
+     */
+    private val FALLBACK_PROBES = listOf(
+        "https://github.com/mosekeji/github-app-store/releases/download/v0.12.3/xingbang-v0.12.3.apk",
+        "https://github.com/mosekeji/github-app-store/releases/download/v0.10.0/xingbang-v0.10.0.apk",
+        "https://github.com/mosekeji/github-app-store/archive/refs/heads/main.zip"
+    )
+
+    /** 远程配置传入 / 上次成功使用的测速样本；空字符串表示使用内置兜底。 */
+    @Volatile
+    private var probeUrl: String = ""
+
     private const val MAX_MIRRORS = 16
 
     /** 内置兜底中确认可转发图片/头像的镜像（实测 avatars.githubusercontent.com 可通）。 */
@@ -249,8 +264,42 @@ object NetworkConfig {
         apiIpRanked = decodeProbes(prefs.getString(KEY_API_IP_RANKED, null))
         mirrorHealth = decodeHealth(prefs.getString(KEY_MIRROR_HEALTH, null))
         mirrorMeta = decodeMeta(prefs.getString(KEY_MIRROR_META, null))
+        probeUrl = normalizeProbeUrl(prefs.getString(KEY_PROBE_URL, null)) ?: ""
         networkTag = prefs.getLong(KEY_NETWORK_TAG, 0L)
         initialized = true
+    }
+
+    /**
+     * 当前测速样本候选（去重、按优先级）：远程配置 / 上次成功的样本 → 编译期兜底。
+     * 供下载测速、自定义地址测试与模板校验共用，避免单个固定地址失效导致集体测速失败。
+     */
+    fun probeCandidates(): List<String> = probeCandidatesInternal(null)
+
+    /** 本地模板校验 / 等价地址归一使用的示例链接（不发起请求）。 */
+    fun sampleProbeUrl(): String = normalizeProbeUrl(probeUrl) ?: FALLBACK_PROBES.first()
+
+    private fun probeCandidatesInternal(remoteProbe: String?): List<String> {
+        val out = ArrayList<String>()
+        normalizeProbeUrl(remoteProbe)?.let { if (it !in out) out.add(it) }
+        normalizeProbeUrl(probeUrl)?.let { if (it !in out) out.add(it) }
+        FALLBACK_PROBES.forEach { if (it !in out) out.add(it) }
+        return out
+    }
+
+    /**
+     * 校验测速样本地址：只允许 GitHub 域名、https、无账号密码与查询串、以 .apk / .zip 结尾，
+     * 保证样本符合 ZIP 文件头校验，避免远程配置把测速流量指向任意站点或非 ZIP 资源。
+     */
+    private fun normalizeProbeUrl(raw: String?): String? {
+        val v = raw?.trim().orEmpty()
+        if (v.isEmpty() || v.length > 300 || !v.startsWith("https://") || v.any { it.isWhitespace() }) return null
+        val u = v.toHttpUrlOrNull() ?: return null
+        val host = u.host.lowercase()
+        if (host != "github.com" && !host.endsWith(".github.com")) return null
+        if (u.username.isNotEmpty() || u.password.isNotEmpty() || u.query != null || u.fragment != null) return null
+        val path = u.encodedPath.lowercase()
+        if (!path.endsWith(".apk") && !path.endsWith(".zip")) return null
+        return v
     }
 
     private fun defaultMeta(prefix: String): MirrorMeta =
@@ -550,9 +599,16 @@ object NetworkConfig {
         var ok = false
         try {
             lastError = null
-            val result = withContext(Dispatchers.IO) { runCatching { doRefresh() }.getOrNull() }
+            val outcome = withContext(Dispatchers.IO) { runCatching { doRefresh() } }
+            val failure = outcome.exceptionOrNull()
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            val result = outcome.getOrNull()
             if (result == null) {
-                lastError = "更新失败：请检查网络连接"
+                // 把具体异常带出来，避免所有失败都只显示「请检查网络连接」难以定位。
+                val reason = failure?.message?.trim().orEmpty().ifBlank {
+                    failure?.javaClass?.simpleName ?: "未知错误"
+                }
+                lastError = "更新失败：请检查网络连接（$reason）"
             } else {
                 val usable = result.probes.any { it.ok } || result.apiMirrorProbes.any { it.ok } ||
                     result.apiIpProbes.any { it.ok } || result.apiLatencyMs >= 0
@@ -567,6 +623,7 @@ object NetworkConfig {
                     apiIps = result.apiIps
                     apiIpRanked = result.apiIpProbes
                     mirrorMeta = result.meta
+                    if (result.probes.any { it.ok }) probeUrl = result.probeUrl
                     lastUpdatedAt = System.currentTimeMillis()
                     networkTag = currentNetworkTag()
                     source = result.source
@@ -596,7 +653,8 @@ object NetworkConfig {
         val source: String,
         val apiMirrors: List<String>,
         val apiIps: List<String>,
-        val meta: Map<String, MirrorMeta> = emptyMap()
+        val meta: Map<String, MirrorMeta> = emptyMap(),
+        val probeUrl: String? = null
     )
 
     private data class RefreshResult(
@@ -610,18 +668,22 @@ object NetworkConfig {
         val source: String,
         val version: Int,
         val warning: String?,
-        val meta: Map<String, MirrorMeta> = emptyMap()
+        val meta: Map<String, MirrorMeta> = emptyMap(),
+        val probeUrl: String = ""
     )
 
     private data class ProbeBundle(
         val dl: List<MirrorProbe>,
         val apiMirrors: List<MirrorProbe>,
         val apiIps: List<MirrorProbe>,
-        val apiLatency: Long
+        val apiLatency: Long,
+        val probeUrl: String
     )
 
+    private data class DownloadProbeResult(val probes: List<MirrorProbe>, val probeUrl: String)
+
     private fun doRefresh(): RefreshResult {
-        val remote = fetchRemote()
+        val remote = runCatching { fetchRemote() }.getOrNull()
         // 远程配置优先，但不足 MAX_MIRRORS 时用上次列表和内置镜像补足，避免远程只给少量节点时池子变小。
         // 所有镜像（含远程）都要通过严格校验；等价写法（末尾斜杠、后缀差异）只保留一条。
         val merged = ArrayList<String>()
@@ -630,8 +692,8 @@ object NetworkConfig {
         (remote?.mirrors.orEmpty() + mirrors + DEFAULT_MIRRORS).forEach { item ->
             val v = item.trim()
             if (merged.size >= MAX_MIRRORS) return@forEach
-            if (DownloadStore.accelUrlError(v) != null) return@forEach
-            val key = DownloadStore.canonicalAccel(v)
+            if (runCatching { DownloadStore.accelUrlError(v) }.getOrNull() != null) return@forEach
+            val key = runCatching { DownloadStore.canonicalAccel(v) }.getOrElse { v }
             if (!seenKeys.add(key)) return@forEach
             merged.add(v)
             nextMeta[v] = remote?.meta?.get(v) ?: mirrorMeta[v] ?: defaultMeta(v)
@@ -651,12 +713,28 @@ object NetworkConfig {
             .distinct()
             .take(MAX_API_IPS)
 
+        val probeCandidates = probeCandidatesInternal(remote?.probeUrl)
         val bundle = runBlocking {
-            val a = async(Dispatchers.IO) { probeMirrors(baseList) }
-            val b = async(Dispatchers.IO) { probeApiMirrors(apiMirrorList) }
-            val c = async(Dispatchers.IO) { probeApiIps(apiIpList) }
-            val d = async(Dispatchers.IO) { probeApi() }
-            ProbeBundle(a.await(), b.await(), c.await(), d.await())
+            // 每一路探测独立兜底：任何一路出现意外异常都不影响其余线路与整体更新结果。
+            val a = async(Dispatchers.IO) {
+                runCatching { probeMirrorsWithFallback(baseList, probeCandidates) }.getOrElse {
+                    DownloadProbeResult(
+                        baseList.map { MirrorProbe(it, -1L, false) },
+                        probeCandidates.firstOrNull() ?: sampleProbeUrl()
+                    )
+                }
+            }
+            val b = async(Dispatchers.IO) {
+                runCatching { probeApiMirrors(apiMirrorList) }
+                    .getOrDefault(apiMirrorList.map { MirrorProbe(it, -1L, false) })
+            }
+            val c = async(Dispatchers.IO) {
+                runCatching { probeApiIps(apiIpList) }
+                    .getOrDefault(apiIpList.map { MirrorProbe(it, -1L, false) })
+            }
+            val d = async(Dispatchers.IO) { runCatching { probeApi() }.getOrDefault(-1L) }
+            val dlResult = a.await()
+            ProbeBundle(dlResult.probes, b.await(), c.await(), d.await(), dlResult.probeUrl)
         }
         val ok = bundle.dl.count { it.ok }
         val apiOk = bundle.apiIps.count { it.ok } + bundle.apiMirrors.count { it.ok }
@@ -676,7 +754,8 @@ object NetworkConfig {
             source = remote?.source ?: if (lastUpdatedAt > 0) source else "内置默认",
             version = remote?.version ?: configVersion,
             warning = warning,
-            meta = baseList.associateWith { nextMeta[it] ?: defaultMeta(it) }
+            meta = baseList.associateWith { nextMeta[it] ?: defaultMeta(it) },
+            probeUrl = bundle.probeUrl
         )
     }
 
@@ -707,7 +786,8 @@ object NetworkConfig {
             v.contains("?") || v.contains("{") || !v.startsWith("https://")
         ) return null
         val base = if (v.endsWith("/")) v else "$v/"
-        if (DownloadStore.accelUrlError(base) != null) return null
+        val baseError = runCatching { DownloadStore.accelUrlError(base) }.getOrElse { "校验异常" }
+        if (baseError != null) return null
         val url = base.toHttpUrlOrNull() ?: return null
         if (url.query != null || url.fragment != null) return null
         return base
@@ -754,11 +834,17 @@ object NetworkConfig {
                     else -> ""
                 }
                 prefix = prefix.trim()
-                if (DownloadStore.accelUrlError(prefix) != null) continue
+                val prefixError = runCatching { DownloadStore.accelUrlError(prefix) }.getOrElse { "校验异常" }
+                if (prefixError != null) continue
                 list.add(prefix)
                 if (itemMeta != null) meta[prefix] = itemMeta
             }
             if (list.isEmpty()) return null
+            val probeRaw = when (val p = obj.opt("probe")) {
+                is String -> p
+                is JSONObject -> p.optString("url")
+                else -> ""
+            }
             val host = url.toHttpUrlOrNull()?.host ?: ""
             val label = when {
                 host.contains("gitee") -> "码云"
@@ -777,7 +863,8 @@ object NetworkConfig {
                 apiIps = readStringArray(obj.optJSONArray("api_ips"))
                     .filter { it.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")) }
                     .take(MAX_API_IPS),
-                meta = meta
+                meta = meta,
+                probeUrl = normalizeProbeUrl(probeRaw)
             )
         }
     }
@@ -792,10 +879,21 @@ object NetworkConfig {
         return out
     }
 
-    private fun probeMirrors(list: List<String>): List<MirrorProbe> = runBlocking {
+    /** 依次用候选测速样本探测全部下载镜像；某轮有任一镜像可用即停止，全部失败才换下一个样本。 */
+    private fun probeMirrorsWithFallback(list: List<String>, candidates: List<String>): DownloadProbeResult {
+        var last: List<MirrorProbe> = emptyList()
+        for (probe in candidates) {
+            val probes = probeMirrors(list, probe)
+            if (probes.any { it.ok }) return DownloadProbeResult(probes, probe)
+            last = probes
+        }
+        return DownloadProbeResult(last, candidates.firstOrNull() ?: sampleProbeUrl())
+    }
+
+    private fun probeMirrors(list: List<String>, probeUrl: String): List<MirrorProbe> = runBlocking {
         // 第一步：全部候选各读 2KB 测可达性与延迟，筛掉不可用节点。
         val latency = coroutineScope {
-            list.map { prefix -> async(Dispatchers.IO) { probeOne(prefix) } }.awaitAll()
+            list.map { prefix -> async(Dispatchers.IO) { probeOne(prefix, probeUrl) } }.awaitAll()
         }
         // 第二步：只对延迟前几名测真实吞吐（计费网络/省流量模式跳过，省流量）。
         if (!allowSpeedTest()) return@runBlocking latency
@@ -803,7 +901,7 @@ object NetworkConfig {
         if (top.isEmpty()) return@runBlocking latency
         val speeds = coroutineScope {
             top.map { probe ->
-                async(Dispatchers.IO) { probe.prefix to measureSpeed(probe.prefix) }
+                async(Dispatchers.IO) { probe.prefix to measureSpeed(probe.prefix, probeUrl) }
             }.awaitAll()
         }.toMap()
         latency.map { p ->
@@ -818,10 +916,10 @@ object NetworkConfig {
      * 这样返回 200 拦截页 / 错误页的镜像不会被误判为可用并排到最前。
      * 2KB 只反映可达性和延迟，吞吐由 [measureSpeed] 对前列候选另测。
      */
-    private fun probeOne(prefix: String): MirrorProbe {
-        val target = DownloadStore.buildAccelUrl(DownloadStore.PROBE_RELEASE, prefix)
+    private fun probeOne(prefix: String, probeUrl: String): MirrorProbe {
         val start = System.nanoTime()
         return try {
+            val target = DownloadStore.buildAccelUrl(probeUrl, prefix)
             val request = Request.Builder()
                 .url(target)
                 .header("Range", "bytes=0-2047")
@@ -856,14 +954,14 @@ object NetworkConfig {
      * 吞吐测速：Range 请求最多 256KB，读满 256KB、或读够 64KB 且已耗时 250ms、或总时长 2 秒即停，
      * 按实际读到的字节数换算 Mbps。失败、文件头不是 ZIP 或读到的数据太少返回 -1。
      */
-    private fun measureSpeed(prefix: String): Double {
-        val target = DownloadStore.buildAccelUrl(DownloadStore.PROBE_RELEASE, prefix)
+    private fun measureSpeed(prefix: String, probeUrl: String): Double {
         val startedAt = System.nanoTime()
         var total = 0
         var headerOk = false
         val head = ByteArray(2)
         var headLen = 0
         try {
+            val target = DownloadStore.buildAccelUrl(probeUrl, prefix)
             val request = Request.Builder()
                 .url(target)
                 .header("Range", "bytes=0-${SPEED_BYTES - 1}")
@@ -1036,6 +1134,7 @@ object NetworkConfig {
             .putString(KEY_MIRROR_HEALTH, encodeHealth(mirrorHealth))
             .putString(KEY_MIRROR_META, encodeMeta(mirrorMeta))
             .putLong(KEY_NETWORK_TAG, networkTag)
+            .putString(KEY_PROBE_URL, probeUrl)
             .apply()
     }
 
