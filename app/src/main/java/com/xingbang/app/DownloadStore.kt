@@ -130,6 +130,18 @@ object DownloadStore {
      * - `https://mirror/#param` 参数式：mirror/?url=<encoded>
      * - 含 `{url}` / `{url_raw}` 的模板
      */
+    /** 校验自定义加速地址：必须 https:// 开头，去掉 #noproto 等后缀后是合法地址（或含 {url} 模板）。 */
+    fun isValidAccel(raw: String): Boolean {
+        val a = raw.trim()
+        if (a.isEmpty() || !a.startsWith("https://")) return false
+        if (a.contains("{url}") || a.contains("{url_raw}")) {
+            val prefix = a.substringBefore("{url")
+            return prefix.startsWith("https://") && prefix.toHttpUrlOrNull() != null
+        }
+        val base = a.substringBefore('#')
+        return base.toHttpUrlOrNull() != null
+    }
+
     fun buildAccelUrl(original: String, accel: String): String {
         val raw = accel.trim()
         if (raw.isEmpty()) return original
@@ -163,7 +175,7 @@ object DownloadStore {
     fun candidateUrls(original: String): List<String> {
         val out = ArrayList<String>()
         val custom = SettingsStore.downloadAccel.trim()
-        if (custom.isNotEmpty()) out.add(buildAccelUrl(original, custom))
+        if (custom.isNotEmpty() && isValidAccel(custom)) out.add(buildAccelUrl(original, custom))
         if (SettingsStore.mirrorsEnabled) {
             NetworkConfig.downloadMirrors().forEach { prefix ->
                 if (prefix.isNotBlank() && prefix.trim() != custom) out.add(buildAccelUrl(original, prefix))
@@ -193,8 +205,18 @@ object DownloadStore {
         insertAt: Int
     ): Long? {
         if (candidates.isEmpty()) return null
-        val idx = attempt.coerceIn(0, candidates.lastIndex)
-        val uri = candidates[idx].toHttpUrlOrNull()?.toString()?.let(Uri::parse) ?: return null
+        // 从指定位置起找第一条能解析成合法 URL 的候选；非法地址自动跳过，避免整单下载失败。
+        var idx = attempt.coerceIn(0, candidates.lastIndex)
+        var uri: Uri? = null
+        while (idx < candidates.size) {
+            val parsed = candidates[idx].toHttpUrlOrNull()?.toString()?.let(Uri::parse)
+            if (parsed != null) {
+                uri = parsed
+                break
+            }
+            idx++
+        }
+        val target = uri ?: return null
         val safeOwner = sanitizeSegment(pending.owner)
         val safeRepo = sanitizeSegment(pending.repo)
         val safeTag = sanitizeSegment(pending.tag)
@@ -202,7 +224,7 @@ object DownloadStore {
         val subPath = "星榜/$safeOwner/$safeRepo/$safeTag/$safeName"
         val dm = context.getSystemService(DownloadManager::class.java) ?: return null
 
-        val request = DownloadManager.Request(uri)
+        val request = DownloadManager.Request(target)
             .setTitle(pending.fileName)
             .setDescription("${pending.owner}/${pending.repo} · ${pending.tag}")
             .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
@@ -282,7 +304,10 @@ object DownloadStore {
         val pending = PendingDownload(
             task.owner, task.repo, task.tag, task.fileName, task.size, task.url, sha256 = task.sha256
         )
-        return start(context, pending, candidateUrls(task.url), 0, insertAt = index.coerceAtMost(tasks.size))
+        // 只有 GitHub 域名上的文件才走镜像；码云等更新包保持直连，避免拼出无效地址。
+        val isGitHub = task.url.toHttpUrlOrNull()?.host?.equals("github.com", ignoreCase = true) == true
+        val candidates = if (isGitHub) candidateUrls(task.url) else listOf(task.url)
+        return start(context, pending, candidates, 0, insertAt = index.coerceAtMost(tasks.size))
     }
 
     /** 扫描所有失败的下载任务，还有剩余候选线路的自动切换重试。返回切换数量。 */
@@ -325,7 +350,8 @@ object DownloadStore {
      */
     fun requestVerify(context: Context, task: DownloadTask) {
         val expect = task.sha256 ?: return
-        if (task.verify != null) return
+        // "skip" 表示上次没读到文件（厂商限制/文件尚未落盘），允许之后再试。
+        if (task.verify != null && task.verify != "skip") return
         if (!verifying.add(task.id)) return
         val ctx = context.applicationContext
         verifyScope.launch {
@@ -343,7 +369,7 @@ object DownloadStore {
     @Synchronized
     private fun applyVerify(id: Long, result: String) {
         val index = tasks.indexOfFirst { it.id == id }
-        if (index >= 0 && tasks[index].verify == null) {
+        if (index >= 0 && (tasks[index].verify == null || tasks[index].verify == "skip")) {
             tasks[index] = tasks[index].copy(verify = result)
             persist()
         }
@@ -351,7 +377,7 @@ object DownloadStore {
 
     /** 启动时补校验：上次退出一段时间后已完成但还没校验的任务。 */
     fun resumeVerify(context: Context) {
-        val pending = tasks.filter { it.sha256 != null && it.verify == null }
+        val pending = tasks.filter { it.sha256 != null && (it.verify == null || it.verify == "skip") }
         if (pending.isEmpty()) return
         val statuses = queryStatuses(context, pending.map { it.id })
         pending.forEach { task ->
@@ -518,7 +544,7 @@ object AccelTester {
             val request = Request.Builder()
                 .url(target)
                 .header("Range", "bytes=0-65535")
-                .header("User-Agent", "Xingbang/0.3 (Android)")
+                .header("User-Agent", "Xingbang/${BuildConfig.VERSION_NAME} (Android)")
                 .build()
             val start = System.nanoTime()
             client.newCall(request).execute().use { response ->

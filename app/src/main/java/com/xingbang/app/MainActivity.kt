@@ -1,11 +1,8 @@
 package com.xingbang.app
 
-import android.Manifest
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -47,7 +44,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,6 +55,7 @@ class MainActivity : ComponentActivity() {
         FollowStore.init(applicationContext)
         NetworkConfig.init(applicationContext)
         Translator.init(applicationContext)
+        AvatarLoader.init(applicationContext)
         setContent {
             XingbangTheme {
                 XingbangApp()
@@ -101,23 +98,15 @@ private fun XingbangApp() {
             Toast.makeText(context.applicationContext, "没有存储权限，无法保存到系统下载目录", Toast.LENGTH_LONG).show()
         }
     }
-    val notifLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { }
-
     fun startDownload(pending: PendingDownload) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        if (Build.VERSION.SDK_INT >= 29 ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        // 下载完成通知由系统下载服务发出，本应用不需要申请 POST_NOTIFICATIONS。
+        if (android.os.Build.VERSION.SDK_INT >= 29 ||
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
             startDownloadNow(context, pending)
         } else {
             pendingDownload = pending
-            storageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            storageLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
     }
 
@@ -244,6 +233,7 @@ private fun XingbangApp() {
                 TextButton(onClick = {
                     val info = pendingUpdate
                     UpdateManager.pendingUpdate = null
+                    SettingsStore.updateSkippedUpdateTag("")
                     val apkUrl = info.apkUrl
                     if (!apkUrl.isNullOrBlank()) {
                         startDownload(
@@ -268,7 +258,11 @@ private fun XingbangApp() {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { UpdateManager.pendingUpdate = null }) {
+                TextButton(onClick = {
+                    // 记住「稍后」的版本，本次安装周期内不再重复弹同一个版本。
+                    pendingUpdate?.tag?.let { SettingsStore.updateSkippedUpdateTag(it) }
+                    UpdateManager.pendingUpdate = null
+                }) {
                     Text("稍后")
                 }
             }

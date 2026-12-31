@@ -183,8 +183,11 @@ object Translator {
                 l
             }
         }
+        // 只有「自动」模式才参考上次成功的引擎；用户明确指定引擎时始终按设定顺序优先，
+        // 避免自定义引擎偶发失败一次后就被永久排在后面。
+        val explicit = sel == E_GOOGLE || sel == E_CUSTOM
         val lg = lastEngine
-        return if (lg != null && lg in base) listOf(lg) + base.filter { it != lg } else base
+        return if (!explicit && lg != null && lg in base) listOf(lg) + base.filter { it != lg } else base
     }
 
     /**
@@ -217,6 +220,11 @@ object Translator {
         }
         out.toList()
     }
+
+    /** 列表卡片描述专用：同一时刻只跑一条，避免滚动列表时几十张卡同时发起翻译、抢占网络。 */
+    private val listGate = Semaphore(1)
+
+    suspend fun translateForList(text: String): String? = listGate.withPermit { translate(text) }
 
     /** 翻译单段短文本（项目描述等），失败返回 null。 */
     suspend fun translate(text: String): String? {

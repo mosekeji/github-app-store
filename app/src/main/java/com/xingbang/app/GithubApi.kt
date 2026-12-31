@@ -26,7 +26,7 @@ import java.util.concurrent.TimeUnit
 class ApiException(val status: Int, message: String) : IOException(message)
 
 object GithubApi {
-    private const val UA = "Xingbang/0.1 (Android; https://github.com)"
+    private val UA get() = "Xingbang/${BuildConfig.VERSION_NAME} (Android; https://github.com)"
     private const val CANONICAL = "https://api.github.com"
 
     /**
@@ -84,10 +84,12 @@ object GithubApi {
 
     @Suppress("UNCHECKED_CAST")
     private fun <T> cached(key: String, force: Boolean, block: () -> T): T {
-        val hit = cache[key]
+        // 把 Token 与 API 地址纳入缓存键：切换账号、填写/清空 Token 或改自定义 API 后自然失效。
+        val scoped = "${SettingsStore.githubToken.hashCode()}|${SettingsStore.normalizedApiBase}|$key"
+        val hit = cache[scoped]
         if (!force && hit != null && System.currentTimeMillis() - hit.at < CACHE_TTL) return hit.value as T
         val value = block()
-        cache[key] = CacheEntry(value as Any, System.currentTimeMillis())
+        cache[scoped] = CacheEntry(value as Any, System.currentTimeMillis())
         return value
     }
 
@@ -200,9 +202,13 @@ object GithubApi {
     /** 是否直连 api.github.com 的线路（反代前缀与自定义地址不算）。 */
     private fun isDirectRoute(route: Route): Boolean = !route.prefix && route.base == CANONICAL
 
-    private fun isCanceled(e: Throwable?): Boolean =
-        e?.message?.contains("Canceled", ignoreCase = true) == true ||
-            e?.message?.contains("Socket closed", ignoreCase = true) == true
+    private fun isCanceled(e: Throwable?, call: okhttp3.Call? = null): Boolean {
+        if (call?.isCanceled() == true) return true
+        if (e is kotlinx.coroutines.CancellationException) return true
+        val msg = e?.message?.lowercase() ?: return false
+        // OkHttp 主动取消时抛 IOException("Canceled")；"Socket closed" 可能是真实断连，仅在调用已标记取消时才算取消。
+        return msg.contains("canceled") || msg.contains("cancelled")
+    }
 
     /** 直连 TLS 握手失败先标记阻断，再后台重测；取消请求不触发。 */
     private fun noteRouteFailure(route: Route, e: IOException) {
@@ -250,15 +256,16 @@ object GithubApi {
             } catch (e: IllegalArgumentException) {
                 throw ApiException(0, "请求地址无效：${e.message ?: finalUrl}")
             }
+            val call = client.newCall(request)
             val response = try {
-                client.newCall(request).execute()
+                call.execute()
             } catch (e: IOException) {
                 routeHealth[routeKey(route)] = false
                 if (firstError == null) firstError = e
-                if (!isCanceled(e) && isDirectRoute(route)) {
+                if (!isCanceled(e, call) && isDirectRoute(route)) {
                     NetworkConfig.reportApiIpFailure(currentApiIp)
                 }
-                if (isConnectFailure(e)) noteRouteFailure(route, e)
+                if (!isCanceled(e, call) && isConnectFailure(e)) noteRouteFailure(route, e)
                 continue
             }
             if (isDirectRoute(route)) NetworkConfig.reportApiIpSuccess(currentApiIp)
@@ -309,19 +316,20 @@ object GithubApi {
             } catch (e: IllegalArgumentException) {
                 throw ApiException(0, "请求地址无效：${e.message ?: finalUrl}")
             }
+            val call = client.newCall(request)
             try {
-                val response = client.newCall(request).execute()
+                val response = call.execute()
                 routeHealth[routeKey(route)] = true
                 if (isDirectRoute(route)) NetworkConfig.reportApiIpSuccess(currentApiIp)
                 return response
             } catch (e: IOException) {
                 routeHealth[routeKey(route)] = false
                 if (firstError == null) firstError = e
-                if (!isCanceled(e) && isDirectRoute(route)) {
+                if (!isCanceled(e, call) && isDirectRoute(route)) {
                     NetworkConfig.reportApiIpFailure(currentApiIp)
                 }
-                if (isConnectFailure(e)) noteRouteFailure(route, e)
-                if (index < routes.lastIndex && isConnectFailure(e)) continue
+                if (!isCanceled(e, call) && isConnectFailure(e)) noteRouteFailure(route, e)
+                if (index < routes.lastIndex && !isCanceled(e, call) && isConnectFailure(e)) continue
                 break
             }
         }

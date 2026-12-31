@@ -3,12 +3,8 @@ package com.xingbang.app
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.ui.graphics.Color
 import org.json.JSONArray
 import org.json.JSONObject
-
-/** 关注的强调色：与 Star 的橙色区分，也不与主题主色冲突。 */
-val FollowBlue = Color(0xFF2563EB)
 
 /**
  * 本地「关注」存储：纯本机书签，不依赖登录、不产生任何网络请求。

@@ -219,8 +219,13 @@ object UpdateManager {
             val info = found ?: throw (lastError ?: IOException("无法连接更新服务器"))
             val current = BuildConfig.VERSION_NAME
             if (isNewer(info.tag, current)) {
-                pendingUpdate = info
-                lastCheckMessage = "发现新版本 ${info.tag} · 来源：${info.sourceLabel}"
+                if (!manual && SettingsStore.skippedUpdateTag == info.tag) {
+                    // 用户点过「稍后」：本次不再弹窗，手动检查仍会提示。
+                    lastCheckMessage = "发现新版本 ${info.tag}（已选择稍后）· 来源：${info.sourceLabel}"
+                } else {
+                    pendingUpdate = info
+                    lastCheckMessage = "发现新版本 ${info.tag} · 来源：${info.sourceLabel}"
+                }
             } else {
                 lastCheckMessage = "已是最新版本 v$current · 来源：${info.sourceLabel}"
             }

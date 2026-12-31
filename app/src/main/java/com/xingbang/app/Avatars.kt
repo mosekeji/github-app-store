@@ -1,5 +1,6 @@
 package com.xingbang.app
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -27,26 +28,68 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
  * 项目 / 用户头像加载：
  * - 列表卡片优先显示 GitHub 头像（owner.avatar_url），失败或没有头像时回退到项目/用户首字母（支持汉字）；
- * - 内存 LruCache + 失败短时缓存，避免滚动列表时重复请求或卡在加载中；
+ * - 内存 LruCache + 磁盘缓存 + 失败短时缓存，避免滚动列表时重复请求或卡在加载中；
+ * - 同一 URL 的并发请求合并为一次（inflight 去重）；
  * - 头像请求走系统网络，不携带 Token。
  */
-private object AvatarLoader {
+internal object AvatarLoader {
     private const val TARGET_PX = 160
     private const val FAIL_TTL = 3 * 60 * 1000L
+    private const val MAX_DISK_FILES = 400
 
     private val cache = LruCache<String, Bitmap>(96)
     private val failedAt = ConcurrentHashMap<String, Long>()
+    private val inflight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
+    @Volatile
+    private var diskDir: File? = null
+
+    fun init(context: Context) {
+        if (diskDir != null) return
+        diskDir = File(context.applicationContext.filesDir, "avatars").apply { runCatching { mkdirs() } }
+    }
+
+    private fun diskName(urlKey: String): String {
+        val md = MessageDigest.getInstance("SHA-1")
+        val hex = md.digest(urlKey.toByteArray()).joinToString("") { String.format("%02x", it) }
+        return "$hex.png"
+    }
+
+    private fun readDisk(k: String): Bitmap? {
+        val f = diskDir?.let { File(it, diskName(k)) } ?: return null
+        if (!f.isFile || f.length() <= 0) return null
+        return runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+    }
+
+    private fun writeDisk(k: String, bmp: Bitmap) {
+        val dir = diskDir ?: return
+        runCatching {
+            val f = File(dir, diskName(k))
+            if (!f.exists()) {
+                val tmp = File(dir, "${f.name}.tmp")
+                tmp.outputStream().use { out -> bmp.compress(Bitmap.CompressFormat.PNG, 90, out) }
+                if (!tmp.renameTo(f)) tmp.delete()
+                val files = dir.listFiles() ?: return
+                if (files.size > MAX_DISK_FILES) {
+                    files.sortedBy { it.lastModified() }.take(files.size - MAX_DISK_FILES).forEach { it.delete() }
+                }
+            }
+            f.setLastModified(System.currentTimeMillis())
+        }
+    }
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(6, TimeUnit.SECONDS)
@@ -69,37 +112,56 @@ private object AvatarLoader {
         val last = failedAt[k]
         val now = System.currentTimeMillis()
         if (last != null && now - last < FAIL_TTL) return null
-        return withContext(Dispatchers.IO) {
-            try {
-                val target = buildUrl(url)
-                val req = Request.Builder()
-                    .url(target)
-                    .header("User-Agent", "Xingbang/0.6 (Android)")
-                    .header("Accept", "image/*")
-                    .build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        failedAt[k] = System.currentTimeMillis()
-                        return@use null
+        // 磁盘命中直接回填内存，重开 App / 换页时不重复下载。
+        withContext(Dispatchers.IO) { readDisk(k) }?.let {
+            cache.put(k, it)
+            return it
+        }
+        // 同一头像被多张卡片同时请求时只发一次网络请求。
+        val mine = CompletableDeferred<Bitmap?>()
+        val running = inflight.putIfAbsent(k, mine)
+        if (running != null) return running.await()
+        try {
+            val bmp = withContext(Dispatchers.IO) {
+                try {
+                    val target = buildUrl(url)
+                    val req = Request.Builder()
+                        .url(target)
+                        .header("User-Agent", "Xingbang/${BuildConfig.VERSION_NAME} (Android)")
+                        .header("Accept", "image/*")
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            failedAt[k] = System.currentTimeMillis()
+                            return@use null
+                        }
+                        val bytes = resp.body?.bytes()
+                        if (bytes == null || bytes.isEmpty()) {
+                            failedAt[k] = System.currentTimeMillis()
+                            return@use null
+                        }
+                        val bmp = decode(bytes, TARGET_PX)
+                        if (bmp != null) {
+                            cache.put(k, bmp)
+                            failedAt.remove(k)
+                            writeDisk(k, bmp)
+                        } else {
+                            failedAt[k] = System.currentTimeMillis()
+                        }
+                        bmp
                     }
-                    val bytes = resp.body?.bytes()
-                    if (bytes == null || bytes.isEmpty()) {
-                        failedAt[k] = System.currentTimeMillis()
-                        return@use null
-                    }
-                    val bmp = decode(bytes, TARGET_PX)
-                    if (bmp != null) {
-                        cache.put(k, bmp)
-                        failedAt.remove(k)
-                    } else {
-                        failedAt[k] = System.currentTimeMillis()
-                    }
-                    bmp
+                } catch (_: Exception) {
+                    failedAt[k] = System.currentTimeMillis()
+                    null
                 }
-            } catch (_: Exception) {
-                failedAt[k] = System.currentTimeMillis()
-                null
             }
+            mine.complete(bmp)
+            return bmp
+        } catch (t: Throwable) {
+            mine.complete(null)
+            throw t
+        } finally {
+            inflight.remove(k, mine)
         }
     }
 

@@ -12,11 +12,13 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -116,7 +118,7 @@ object NetworkConfig {
     private const val API_SAMPLE = "https://api.github.com/rate_limit"
     private const val API_META = "https://api.github.com/meta"
     private const val MAX_API_IPS = 16
-    private const val UA = "Xingbang/0.3 (Android)"
+    private val UA get() = "Xingbang/${BuildConfig.VERSION_NAME} (Android)"
 
     /** 测速结果的复用时长：全部可用时 6 小时，仅部分可用时 15 分钟，避免每次冷启动都全量测速。 */
     private const val TTL_FULL_MS = 6 * 60 * 60 * 1000L
@@ -572,10 +574,20 @@ object NetworkConfig {
         )
     }
 
-    private fun fetchRemote(): RemoteConfig? = runBlocking {
+    private fun fetchRemote(): RemoteConfig? = runBlocking(Dispatchers.IO) {
         coroutineScope {
-            val jobs = CONFIG_URLS.map { url -> async { runCatching { fetchOne(url) }.getOrNull() } }
-            jobs.awaitAll().firstOrNull { it != null }
+            val jobs = CONFIG_URLS.map { url -> async(Dispatchers.IO) { runCatching { fetchOne(url) }.getOrNull() } }
+            // 谁先成功用谁；全部失败返回 null。select 返回后其余源随作用域取消。
+            val remaining = jobs.toMutableList()
+            var found: RemoteConfig? = null
+            while (found == null && remaining.isNotEmpty()) {
+                val done = select<Pair<RemoteConfig?, Deferred<RemoteConfig?>>> {
+                    remaining.forEach { job -> job.onAwait { it to job } }
+                }
+                remaining.remove(done.second)
+                found = done.first
+            }
+            found
         }
     }
 
@@ -780,10 +792,19 @@ object NetworkConfig {
         }
     }
 
+    /** 探测用共享调度器与连接池：每个 IP 单独建 client 只是换 DNS，不再各自创建线程池。 */
+    private val probeDispatcher = okhttp3.Dispatcher().apply {
+        maxRequests = 64
+        maxRequestsPerHost = 16
+    }
+    private val probePool = okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS)
+
     private fun probeApiIpOne(ip: String): MirrorProbe {
         val start = System.nanoTime()
         return try {
             val ipClient = OkHttpClient.Builder()
+                .dispatcher(probeDispatcher)
+                .connectionPool(probePool)
                 .connectTimeout(4, TimeUnit.SECONDS)
                 .readTimeout(5, TimeUnit.SECONDS)
                 .callTimeout(7, TimeUnit.SECONDS)

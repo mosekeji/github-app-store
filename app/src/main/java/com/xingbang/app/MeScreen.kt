@@ -65,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -142,6 +143,8 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
             } else {
                 error = withTokenNetworkHint(e.message)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             error = withTokenNetworkHint(e.message)
         } finally {
@@ -157,9 +160,12 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
         scope.launch {
             try {
                 val list = withContext(Dispatchers.IO) { GithubApi.getMyRepos(next, 30) }
-                repos = repos + list
+                // 翻页与刷新交错时可能拿到重复仓库，按 id 去重，避免 LazyColumn key 冲突崩溃。
+                repos = (repos + list).distinctBy { it.id }
                 page = next
                 hasMore = list.size >= 30
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Toast.makeText(context.applicationContext, e.message ?: "加载更多失败", Toast.LENGTH_LONG).show()
             } finally {
@@ -419,7 +425,7 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
 private fun withTokenNetworkHint(message: String?): String {
     val base = message ?: "加载失败"
     return if (!SettingsStore.tokenViaMirror && (base.contains("网络连接失败") || base.contains("Failed to connect") || base.contains("timeout", ignoreCase = true))) {
-        "$base\n当前网络直连 GitHub 失败。可到「设置 → 网络线路」开启「直连失败时允许经加速线路转发 Token」后重试。"
+        "$base\n当前网络直连 GitHub 失败。可到「设置 → 接口线路」开启「直连失败时允许经加速线路转发 Token」后重试。"
     } else base
 }
 
@@ -622,14 +628,20 @@ private fun LoginView(authError: String?, onLoggedIn: () -> Unit, onLogout: () -
 
 @Composable
 private fun ProfileCard(user: GithubUser, repoCount: Int?, onLogout: () -> Unit) {
+    val shape = RoundedCornerShape(22.dp)
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)),
-        shadowElevation = 1.dp
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                Brush.linearGradient(listOf(Color(0xFF16263C), Color(0xFF0B1A16))),
+                shape
+            ),
+        shape = shape,
+        color = Color.Transparent,
+        shadowElevation = 3.dp
     ) {
-        Column(Modifier.padding(14.dp)) {
+        Column(Modifier.padding(15.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 UserAvatar(user.avatarUrl, user.login, 48.dp)
                 Spacer(Modifier.width(11.dp))
@@ -637,19 +649,19 @@ private fun ProfileCard(user: GithubUser, repoCount: Int?, onLogout: () -> Unit)
                     Text(
                         text = user.name ?: user.login,
                         fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "@${user.login}",
                         fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = Color(0xFFEAF2FF).copy(alpha = 0.64f)
                     )
                 }
                 TextButton(onClick = onLogout) {
-                    Text("退出", fontSize = 12.5.sp)
+                    Text("退出", fontSize = 12.5.sp, color = Color(0xFFEAF2FF).copy(alpha = 0.86f))
                 }
             }
             if (!user.bio.isNullOrBlank()) {
@@ -658,7 +670,7 @@ private fun ProfileCard(user: GithubUser, repoCount: Int?, onLogout: () -> Unit)
                     text = user.bio,
                     fontSize = 12.sp,
                     lineHeight = 18.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = Color(0xFFEAF2FF).copy(alpha = 0.78f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -666,20 +678,23 @@ private fun ProfileCard(user: GithubUser, repoCount: Int?, onLogout: () -> Unit)
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val total = repoCount ?: (user.publicRepos + (user.privateRepos ?: 0))
-                StatBox("仓库", total.toString(), Modifier.weight(1f))
-                StatBox("关注者", formatCount(user.followers), Modifier.weight(1f))
-                StatBox("正在关注", formatCount(user.following), Modifier.weight(1f))
+                StatBox("仓库", total.toString(), Modifier.weight(1f), onDark = true)
+                StatBox("关注者", formatCount(user.followers), Modifier.weight(1f), onDark = true)
+                StatBox("正在关注", formatCount(user.following), Modifier.weight(1f), onDark = true)
             }
         }
     }
 }
 
 @Composable
-private fun StatBox(label: String, value: String, modifier: Modifier = Modifier) {
+private fun StatBox(label: String, value: String, modifier: Modifier = Modifier, onDark: Boolean = false) {
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .background(
+                if (onDark) Color.White.copy(alpha = 0.08f)
+                else MaterialTheme.colorScheme.surfaceVariant
+            )
             .padding(vertical = 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -687,12 +702,12 @@ private fun StatBox(label: String, value: String, modifier: Modifier = Modifier)
             value,
             fontSize = 15.sp,
             fontWeight = FontWeight.ExtraBold,
-            color = MaterialTheme.colorScheme.onSurface
+            color = if (onDark) Color.White else MaterialTheme.colorScheme.onSurface
         )
         Text(
             label,
             fontSize = 10.5.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = if (onDark) Color(0xFFEAF2FF).copy(alpha = 0.62f) else MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -704,11 +719,11 @@ private fun MyRepoCard(repo: Repo, onOpen: () -> Unit, onManage: () -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(20.dp))
             .clickable(onClick = onOpen),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         shadowElevation = 1.dp
     ) {
         Column(Modifier.padding(horizontal = 13.dp, vertical = 12.dp)) {
@@ -728,15 +743,15 @@ private fun MyRepoCard(repo: Repo, onOpen: () -> Unit, onManage: () -> Unit) {
                         )
                         if (repo.isPrivate) {
                             Spacer(Modifier.width(6.dp))
-                            PillTag("私有", Color(0xFFB54708), Color(0xFFFFF4E5))
+                            PillTag("私有", XStarInk, XStarSoft)
                         }
                         if (repo.isArchived) {
                             Spacer(Modifier.width(6.dp))
-                            PillTag("归档", Color(0xFF475467), Color(0xFFF2F4F7))
+                            PillTag("归档", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceVariant)
                         }
                         if (repo.isFork) {
                             Spacer(Modifier.width(6.dp))
-                            PillTag("Fork", Color(0xFF1D4ED8), Color(0xFFEEF4FF))
+                            PillTag("Fork", MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.secondaryContainer)
                         }
                     }
                     Text(
@@ -779,7 +794,7 @@ private fun MyRepoCard(repo: Repo, onOpen: () -> Unit, onManage: () -> Unit) {
                     Spacer(Modifier.width(4.dp))
                     Text(
                         repo.language,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.width(10.dp))
@@ -788,7 +803,7 @@ private fun MyRepoCard(repo: Repo, onOpen: () -> Unit, onManage: () -> Unit) {
                     "★ ${formatCount(repo.stars)}",
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color(0xFFD97706)
+                    color = XStar
                 )
             }
         }
@@ -887,7 +902,7 @@ private fun RepoManageSheet(
                     starred -> "已 Star，点击取消"
                     else -> "标记为喜欢"
                 },
-                tint = if (starred) Color(0xFFD97706) else null,
+                tint = if (starred) XStar else null,
                 enabled = starLoaded && !starBusy,
                 onClick = {
                     val target = !starred

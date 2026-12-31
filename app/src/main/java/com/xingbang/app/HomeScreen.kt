@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -83,7 +85,17 @@ fun HomeScreen(
     val category = Catalog.categoryBySlug(categorySlug)
     val tokenVersion = SettingsStore.githubToken
 
+    val listState = rememberLazyListState()
+    val queryKey = "$categorySlug|$periodKey|$submitted"
+    val lastQueryKey = remember { mutableStateOf("") }
+
     LaunchedEffect(categorySlug, periodKey, submitted, reloadTick, tokenVersion) {
+        // 切换分类/周期/搜索词时先清空旧列表并回到顶部；下拉刷新则保留旧数据直到新数据到达。
+        if (lastQueryKey.value != queryKey) {
+            lastQueryKey.value = queryKey
+            repos = emptyList()
+            listState.scrollToItem(0)
+        }
         loading = true
         error = null
         try {
@@ -91,9 +103,16 @@ fun HomeScreen(
                 if (searching) GithubApi.searchRepos(submitted) else GithubApi.rankRepos(categorySlug, period)
             }
             repos = result
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            repos = emptyList()
-            error = e.message ?: "加载失败，请稍后重试"
+            val msg = e.message ?: "加载失败，请稍后重试"
+            if (repos.isEmpty()) {
+                error = msg
+            } else {
+                // 刷新失败不清空已有列表，仅提示失败原因。
+                Toast.makeText(context, "刷新失败：$msg", Toast.LENGTH_SHORT).show()
+            }
         } finally {
             loading = false
             refreshing = false
@@ -130,7 +149,7 @@ fun HomeScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
@@ -139,15 +158,15 @@ fun HomeScreen(
                         painter = painterResource(R.drawable.ic_brand),
                         contentDescription = "GitHub 星榜图标",
                         modifier = Modifier
-                            .size(32.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("GitHub 星榜", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onBackground)
+                    Text("GitHub 星榜", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = MaterialTheme.colorScheme.onBackground)
                     Spacer(Modifier.width(6.dp))
                     PillTag("非官方", MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.surfaceVariant)
                 }
-                Text("发现 GitHub 热门项目", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("发现今天最值得看的开源项目", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton(onClick = {
                 refreshing = true
@@ -167,8 +186,8 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp)),
-            placeholder = { Text("搜索 GitHub 项目", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(15.dp)),
+            placeholder = { Text("搜索项目、作者或关键词", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) },
             leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
             trailingIcon = {
                 if (query.isNotEmpty()) {
@@ -181,7 +200,8 @@ fun HomeScreen(
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(15.dp),
+            textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
             colors = TextFieldDefaults.colors(
@@ -209,33 +229,46 @@ fun HomeScreen(
                 .weight(1f)
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (!searching) {
-                    item(key = "cats") {
-                        CategoryRow(selected = categorySlug, onSelect = onCategoryChange)
-                    }
                     item(key = "period") {
                         Column {
-                            PeriodSelector(
-                                selectedKey = periodKey,
-                                onSelect = onPeriodChange,
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp)
-                            )
+                                    .padding(start = 18.dp, end = 16.dp, top = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "排行榜",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                PeriodSelector(
+                                    selectedKey = periodKey,
+                                    onSelect = onPeriodChange,
+                                    modifier = Modifier.width(168.dp)
+                                )
+                            }
                             Text(
                                 text = buildString {
                                     append("冷启动榜 · 近 ${period.days} 天有推送 · 按总 Star 排序")
                                     if (category != null) append(" · #${category.topic}")
                                 },
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 20.dp, top = 6.dp, end = 16.dp)
+                                modifier = Modifier.padding(start = 18.dp, top = 5.dp, end = 16.dp)
                             )
                         }
+                    }
+                    item(key = "cats") {
+                        CategoryRow(selected = categorySlug, onSelect = onCategoryChange)
                     }
                 } else {
                     item(key = "searchheader") {
@@ -293,7 +326,7 @@ fun HomeScreen(
                         }
                     }
 
-                    error != null -> item(key = "error") {
+                    error != null && repos.isEmpty() -> item(key = "error") {
                         val errText = buildString {
                             append(error ?: "")
                             if (error?.contains("网络连接失败") == true) {
@@ -351,25 +384,24 @@ private fun CategoryRow(selected: String, onSelect: (String) -> Unit) {
 
 @Composable
 private fun ChipPill(label: String, selected: Boolean, onClick: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.onBackground
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
-            )
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (selected) ink else MaterialTheme.colorScheme.surface)
             .border(
                 1.dp,
-                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                RoundedCornerShape(10.dp)
+                if (selected) ink else MaterialTheme.colorScheme.outline,
+                RoundedCornerShape(999.dp)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Text(
             text = label,
-            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 12.5.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+            color = if (selected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
         )
     }
 }
@@ -380,6 +412,7 @@ private fun PeriodSelector(selectedKey: String, onSelect: (String) -> Unit, modi
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
             .padding(3.dp)
     ) {
         Catalog.periods.forEach { p ->
@@ -392,13 +425,13 @@ private fun PeriodSelector(selectedKey: String, onSelect: (String) -> Unit, modi
                         if (selected) MaterialTheme.colorScheme.surface else Color.Transparent
                     )
                     .clickable { onSelect(p.key) }
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 5.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = p.label,
-                    fontSize = 13.sp,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 11.5.sp,
+                    fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

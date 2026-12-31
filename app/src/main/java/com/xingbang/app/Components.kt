@@ -66,7 +66,7 @@ fun rememberAutoTranslated(
     var out by remember(trimmed, enabled) { mutableStateOf<String?>(TranslationCache.peek(trimmed)) }
     LaunchedEffect(trimmed, enabled) {
         if (out != null) return@LaunchedEffect
-        val r = withContext(Dispatchers.IO) { Translator.translate(trimmed) }
+        val r = withContext(Dispatchers.IO) { Translator.translateForList(trimmed) }
         if (!r.isNullOrBlank()) out = r
     }
     return out ?: text
@@ -160,7 +160,7 @@ fun RepoMetaRow(repo: Repo, showForks: Boolean = true) {
             Spacer(Modifier.width(4.dp))
             Text(
                 repo.language,
-                fontSize = 11.5.sp,
+                fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
             )
@@ -168,16 +168,16 @@ fun RepoMetaRow(repo: Repo, showForks: Boolean = true) {
         }
         Text(
             "★ ${formatCount(repo.stars)}",
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = Color(0xFFD97706),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = XStar,
             maxLines = 1
         )
         if (showForks) {
             Spacer(Modifier.width(10.dp))
             Text(
                 "Fork ${formatCount(repo.forks)}",
-                fontSize = 11.5.sp,
+                fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1
             )
@@ -200,11 +200,14 @@ fun RepoCard(
     var menuOpen by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
 
+    val isTop1 = rank == 1
+    val shape = RoundedCornerShape(20.dp)
     Box(modifier = modifier) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .clip(shape)
+                .then(if (isTop1) Modifier.background(topOneBrush(), shape) else Modifier)
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = {
@@ -214,37 +217,73 @@ fun RepoCard(
                         }
                     }
                 ),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
+            shape = shape,
+            color = if (isTop1) Color.Transparent else MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, if (isTop1) XTopOneLine else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
             shadowElevation = 1.dp
         ) {
-            Row(Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalAlignment = Alignment.Top) {
+            Row(Modifier.padding(horizontal = 11.dp, vertical = 10.dp), verticalAlignment = Alignment.Top) {
                 if (rank != null) {
-                    Box(Modifier.width(24.dp).padding(top = 3.dp), contentAlignment = Alignment.TopCenter) {
-                        Text(
-                            text = rank.toString(),
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (rank <= 3) 17.sp else 13.sp,
-                            color = if (rank <= 3) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    val (badgeBg, badgeInk) = rankColors(rank)
+                    Box(Modifier.width(25.dp).padding(top = 1.dp), contentAlignment = Alignment.TopCenter) {
+                        if (rank <= 3) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(badgeBg),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = rank.toString(),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.sp,
+                                    color = badgeInk
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = rank.toString(),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 12.5.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 3.dp)
+                            )
+                        }
                     }
                 }
                 ProjectAvatar(repo, 40.dp)
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(9.dp))
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (repo.fullName.contains('/')) {
+                            Text(
+                                text = repo.fullName.substringBefore('/'),
+                                fontWeight = FontWeight.Normal,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         Text(
-                            text = repo.fullName,
-                            modifier = Modifier.weight(1f),
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
+                            text = if (repo.fullName.contains('/')) "/" + repo.fullName.substringAfter('/') else repo.fullName,
+                            modifier = Modifier.weight(1f, fill = false),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        if (isTop1) {
+                            Spacer(Modifier.width(5.dp))
+                            PillTag(
+                                text = "今日之星",
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                background = MaterialTheme.colorScheme.primaryContainer
+                            )
+                        }
                         if (followed && showFollowBadge) {
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(5.dp))
                             Box(
                                 modifier = Modifier
                                     .size(18.dp)
@@ -270,14 +309,14 @@ fun RepoCard(
                         )
                         Text(
                             text = desc ?: repo.description,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.5.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(Modifier.height(7.dp))
+                    Spacer(Modifier.height(5.dp))
                     RepoMetaRow(repo)
                     if (showUpdateTime) {
                         val updated = formatRepoUpdate(repo.pushedAt ?: repo.updatedAt)

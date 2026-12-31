@@ -22,6 +22,7 @@ object SettingsStore {
     private const val KEY_TOKEN_VIA_MIRROR = "token_via_mirror"
     private const val KEY_UPDATE_SOURCE = "update_source"
     private const val KEY_PINNED_MIRROR = "pinned_mirror"
+    private const val KEY_SKIPPED_UPDATE = "skipped_update_tag"
 
     private lateinit var prefs: SharedPreferences
     private var initialized = false
@@ -53,13 +54,16 @@ object SettingsStore {
     var translateModel by mutableStateOf("Qwen/Qwen2.5-7B-Instruct")
         private set
     /** 直连失败时是否允许带 Token 的请求经公共加速线路转发（默认开启，可在设置中关闭）。 */
-    var tokenViaMirror by mutableStateOf(true)
+    var tokenViaMirror by mutableStateOf(false)
         private set
     /** 更新检查来源：gitee（默认，码云）或 github。 */
     var updateSource by mutableStateOf("gitee")
         private set
     /** 手动固定的下载镜像（空前缀表示自动选最快）。 */
     var pinnedMirror by mutableStateOf("")
+        private set
+    /** 用户点了「稍后」的新版本号，自动检查时不再弹同一版本。 */
+    var skippedUpdateTag by mutableStateOf("")
         private set
 
     fun init(context: Context) {
@@ -78,9 +82,10 @@ object SettingsStore {
         translateApiKey = prefs.getString(KEY_TRANSLATE_KEY, "") ?: ""
         translateModel = prefs.getString(KEY_TRANSLATE_MODEL, null)?.takeIf { it.isNotBlank() }
             ?: "Qwen/Qwen2.5-7B-Instruct"
-        tokenViaMirror = prefs.getBoolean(KEY_TOKEN_VIA_MIRROR, true)
+        tokenViaMirror = prefs.getBoolean(KEY_TOKEN_VIA_MIRROR, false)
         updateSource = prefs.getString(KEY_UPDATE_SOURCE, "gitee")?.takeIf { it == "github" || it == "gitee" } ?: "gitee"
         pinnedMirror = prefs.getString(KEY_PINNED_MIRROR, "") ?: ""
+        skippedUpdateTag = prefs.getString(KEY_SKIPPED_UPDATE, "") ?: ""
         initialized = true
     }
 
@@ -148,6 +153,11 @@ object SettingsStore {
     fun updateMirrorsEnabled(value: Boolean) {
         mirrorsEnabled = value
         prefs.edit().putBoolean(KEY_MIRRORS_ENABLED, value).apply()
+    }
+
+    fun updateSkippedUpdateTag(value: String) {
+        skippedUpdateTag = value.trim()
+        prefs.edit().putString(KEY_SKIPPED_UPDATE, skippedUpdateTag).apply()
     }
 
     /** 固定某个下载镜像；传空字符串恢复自动选择。 */

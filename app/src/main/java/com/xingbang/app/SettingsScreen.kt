@@ -1,6 +1,7 @@
 package com.xingbang.app
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +40,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -69,7 +74,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val Amber = Color(0xFFD97706)
 
 @Composable
 fun SettingsScreen() {
@@ -174,6 +178,89 @@ fun SettingsScreen() {
             }
         }
 
+        // ---------------- 运行状态总览 ----------------
+        val statusUpdating = NetworkConfig.updating
+        val statusOk = NetworkConfig.okCount()
+        val statusTotal = NetworkConfig.mirrors.size
+        val statusBestIp = NetworkConfig.apiIpRanked.filter { it.ok }.minByOrNull { it.latencyMs }
+        val statusBestMirror = NetworkConfig.apiMirrorRanked.filter { it.ok }.minByOrNull { it.latencyMs }
+        val statusFastest = NetworkConfig.ranked.filter { it.ok }.minByOrNull { it.latencyMs }
+        val statusTime = if (NetworkConfig.lastUpdatedAt > 0) {
+            SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(NetworkConfig.lastUpdatedAt))
+        } else null
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 10.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            shadowElevation = 1.dp
+        ) {
+            Column(Modifier.padding(start = 13.dp, end = 13.dp, top = 11.dp, bottom = 8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "运行状态",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (statusUpdating) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            if (statusUpdating) "正在测速" else "自动选择中",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                StatusLine(
+                    label = "接口线路",
+                    value = when {
+                        NetworkConfig.apiLatencyMs >= 0 -> "直连 · ${NetworkConfig.apiLatencyMs} ms"
+                        statusBestIp != null -> "优选 IP · ${statusBestIp.latencyMs} ms"
+                        statusBestMirror != null -> "匿名反代 · ${statusBestMirror.latencyMs} ms"
+                        else -> "不可用"
+                    },
+                    ok = NetworkConfig.apiLatencyMs >= 0 || statusBestIp != null || statusBestMirror != null
+                )
+                StatusLine(
+                    label = "下载镜像",
+                    value = if (statusTotal == 0) "尚未更新" else "$statusOk/$statusTotal 条可用" +
+                        (statusFastest?.let { " · 最快 ${it.latencyMs} ms" } ?: ""),
+                    ok = statusOk > 0
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (statusTime != null) "$statusTime 更新 · 来源 ${NetworkConfig.source}" else "尚未更新 · 使用内置线路",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { scope.launch { NetworkConfig.refresh(context, manual = true) } },
+                        enabled = !statusUpdating,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                    ) {
+                        Text("重新测速", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+        }
+
         // ---------------- 接口线路 ----------------
         SectionHead(
             modifier = Modifier.trackSection(0),
@@ -226,27 +313,30 @@ fun SettingsScreen() {
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+            val apiBaseValid = apiBase.isBlank() ||
+                (apiBase.trim().startsWith("https://") && apiBase.trim().toHttpUrlOrNull() != null)
+            AutoSave(apiBase, enabled = apiBaseValid) { SettingsStore.updateApiBase(it.trim()) }
             OutlinedTextField(
                 value = apiBase,
-                onValueChange = {
-                    apiBase = it
-                    SettingsStore.updateApiBase(it)
-                },
+                onValueChange = { apiBase = it },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("自定义 API 地址") },
+                isError = !apiBaseValid,
                 supportingText = {
-                    Text("留空使用 https://api.github.com；可填写兼容 GitHub REST 的 API 反代地址。", fontSize = 11.sp)
+                    Text(
+                        if (!apiBaseValid) "地址无效：必须是以 https:// 开头的完整地址，未保存。"
+                        else "留空使用 https://api.github.com；可填写兼容 GitHub REST 的 API 反代地址。",
+                        fontSize = 11.sp
+                    )
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp)
             )
             Spacer(Modifier.height(8.dp))
+            AutoSave(token) { if (it.trim() != SettingsStore.githubToken) SettingsStore.updateGithubToken(it.trim()) }
             OutlinedTextField(
                 value = token,
-                onValueChange = {
-                    token = it
-                    SettingsStore.updateGithubToken(it)
-                },
+                onValueChange = { token = it },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("GitHub Token（可选）") },
                 supportingText = {
@@ -266,7 +356,7 @@ fun SettingsScreen() {
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        "默认开启；开启后令牌可能被线路方看到，可自行关闭。",
+                        "默认关闭更安全；开启后令牌会经过公共反代，可能被线路方看到。",
                         fontSize = 11.sp,
                         lineHeight = 15.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -286,7 +376,7 @@ fun SettingsScreen() {
                 summary = "匿名限额 60 次/小时，经常失败建议填写只读 Token",
                 detail = "匿名访问 GitHub 接口限额较低（60 次/小时、搜索 10 次/分钟），经常加载失败时建议填写只读 Token。\n" +
                     "API 请求优先用测速选出的可用 IP 直连（只在本 App 内解析，不改系统 DNS、不装证书）；填写 Token 后，首页、搜索、README 等公开只读请求在直连失败时仍会自动切到匿名公共反代（不携带 Token）。\n" +
-                    "带 Token 的账号/管理请求优先直连或自定义 API 地址，默认允许在直连失败时经公共加速线路转发（可在上方关闭）；关闭后仅公开只读请求使用匿名线路。"
+                    "带 Token 的账号/管理请求优先直连或自定义 API 地址；默认不经过公共服务，直连失败时可在上方手动开启「经加速线路转发 Token」。关闭时仅公开只读请求使用匿名线路。"
             )
         }
 
@@ -440,18 +530,24 @@ fun SettingsScreen() {
                     }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
+            val accelValid = accel.isBlank() || DownloadStore.isValidAccel(accel)
+            AutoSave(accel, enabled = accelValid) { SettingsStore.updateDownloadAccel(it.trim()) }
             OutlinedTextField(
                 value = accel,
                 onValueChange = {
                     accel = it
-                    SettingsStore.updateDownloadAccel(it)
                     testState = null
                 },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("下载加速代理地址（可选）") },
                 placeholder = { Text("https://gh-proxy.org/") },
+                isError = !accelValid,
                 supportingText = {
-                    Text("支持前缀、#noproto、#release、#param 以及 {url} / {url_raw} 模板；留空则直连。仅作用于 Release 文件下载。", fontSize = 11.sp)
+                    Text(
+                        if (!accelValid) "地址无效：必须以 https:// 开头且是完整地址（支持 #noproto、#release、#param 后缀），未保存。"
+                        else "支持前缀、#noproto、#release、#param 以及 {url} / {url_raw} 模板；留空则直连。仅作用于 Release 文件下载。",
+                        fontSize = 11.sp
+                    )
                 },
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp)
@@ -471,7 +567,7 @@ fun SettingsScreen() {
                             )
                         }
                     },
-                    enabled = !testing && accel.isNotBlank(),
+                    enabled = !testing && accel.isNotBlank() && accelValid,
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(if (testing) "测试中…" else "测试加速地址", fontSize = 12.5.sp)
@@ -495,11 +591,12 @@ fun SettingsScreen() {
         }
 
         // ---------------- 项目汉化 ----------------
+        val amber = if (isSystemInDarkTheme()) Color(0xFFFBBF24) else Color(0xFFD97706)
         SectionHead(
             modifier = Modifier.trackSection(2),
             icon = Icons.Filled.Translate,
-            tint = Amber,
-            iconBg = Amber.copy(alpha = 0.14f),
+            tint = amber,
+            iconBg = amber.copy(alpha = 0.14f),
             title = "项目汉化",
             subtitle = "README 与项目描述自动译为中文"
         )
@@ -583,12 +680,10 @@ fun SettingsScreen() {
             }
             if (SettingsStore.translateEngine != Translator.E_GOOGLE) {
                 Spacer(Modifier.height(6.dp))
+                AutoSave(trBase) { SettingsStore.updateTranslateApiBase(it.trim()) }
                 OutlinedTextField(
                     value = trBase,
-                    onValueChange = {
-                        trBase = it
-                        SettingsStore.updateTranslateApiBase(it)
-                    },
+                    onValueChange = { trBase = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("翻译接口地址（OpenAI 兼容）") },
                     placeholder = { Text("https://api.siliconflow.cn/v1") },
@@ -599,12 +694,10 @@ fun SettingsScreen() {
                     shape = RoundedCornerShape(14.dp)
                 )
                 Spacer(Modifier.height(6.dp))
+                AutoSave(trKey) { SettingsStore.updateTranslateApiKey(it.trim()) }
                 OutlinedTextField(
                     value = trKey,
-                    onValueChange = {
-                        trKey = it
-                        SettingsStore.updateTranslateApiKey(it)
-                    },
+                    onValueChange = { trKey = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("API Key（可选）") },
                     supportingText = {
@@ -615,12 +708,10 @@ fun SettingsScreen() {
                     visualTransformation = PasswordVisualTransformation()
                 )
                 Spacer(Modifier.height(6.dp))
+                AutoSave(trModel) { SettingsStore.updateTranslateModel(it.trim()) }
                 OutlinedTextField(
                     value = trModel,
-                    onValueChange = {
-                        trModel = it
-                        SettingsStore.updateTranslateModel(it)
-                    },
+                    onValueChange = { trModel = it },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("模型名称") },
                     placeholder = { Text("Qwen/Qwen2.5-7B-Instruct") },
@@ -862,7 +953,7 @@ private fun SectionHead(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 2.dp, top = 18.dp, bottom = 8.dp),
+            .padding(start = 2.dp, top = 14.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -971,11 +1062,69 @@ private fun NoteToggle(summary: String, detail: String) {
 private fun SettingsCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         shadowElevation = 1.dp
     ) {
-        Column(Modifier.padding(12.dp), content = content)
+        Column(Modifier.padding(13.dp), content = content)
+    }
+}
+
+@Composable
+private fun StatusLine(label: String, value: String, ok: Boolean) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier
+                .size(7.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            label,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            value,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = if (ok) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+/**
+ * 输入框防抖保存：停止输入 450ms 或离开页面时才写入 SettingsStore，
+ * 避免逐字符写 SharedPreferences；[enabled] 为 false（校验未通过）时不保存。
+ */
+@Composable
+private fun AutoSave(value: String, delayMs: Long = 450, enabled: Boolean = true, save: (String) -> Unit) {
+    val latestSave by rememberUpdatedState(save)
+    val latestValue by rememberUpdatedState(value)
+    val latestEnabled by rememberUpdatedState(enabled)
+    var saved by remember { mutableStateOf(value) }
+    LaunchedEffect(value, enabled) {
+        if (!enabled || value == saved) return@LaunchedEffect
+        delay(delayMs)
+        saved = value
+        latestSave(value)
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (latestEnabled && latestValue != saved) {
+                saved = latestValue
+                latestSave(latestValue)
+            }
+        }
     }
 }

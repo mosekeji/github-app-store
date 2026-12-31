@@ -12,13 +12,18 @@ android {
         applicationId = "com.xingbang.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.12.0"
+        versionCode = 14
+        versionName = "0.12.1"
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             // 日常构建复用本机 debug 签名；正式发布请替换为自己的 keystore
             signingConfig = signingConfigs.getByName("debug")
         }

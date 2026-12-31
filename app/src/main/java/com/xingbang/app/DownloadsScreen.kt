@@ -19,6 +19,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -129,20 +132,25 @@ fun DownloadsScreen() {
                     val total = successful.sumOf { task -> task.size.coerceAtLeast(0L) }
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         shadowElevation = 1.dp
                     ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(11.dp))
                                     .background(MaterialTheme.colorScheme.secondaryContainer),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("📁", fontSize = 16.sp)
+                                Icon(
+                                    Icons.Filled.Folder,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(19.dp)
+                                )
                             }
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
@@ -208,28 +216,39 @@ private fun DownloadCard(
     onRemove: () -> Unit,
     onRemoveRecord: () -> Unit
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(20.dp)
+    val failed = status?.state == DownloadManager.STATUS_FAILED ||
+        (status == null && System.currentTimeMillis() - task.createdAt > 15_000L)
+    val badge = badgeOf(task.fileName)
+    val (badgeBg, badgeFg) = when (badge) {
+        "APK" -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        "ZIP" -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)),
+        border = BorderStroke(
+            1.dp,
+            if (failed) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline
+        ),
         shadowElevation = 1.dp
     ) {
-        Column(Modifier.padding(13.dp)) {
+        Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(36.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer),
+                        .background(badgeBg),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = badgeOf(task.fileName),
-                        fontSize = 9.5.sp,
+                        text = badge,
+                        fontSize = 9.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                        color = badgeFg
                     )
                 }
                 Spacer(Modifier.width(10.dp))
@@ -344,6 +363,7 @@ private fun DownloadCard(
                     Text(
                         "已完成 · Download/${task.relPath}",
                         fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary,
                         lineHeight = 16.sp
                     )
@@ -396,8 +416,16 @@ private fun DownloadCard(
                 }
 
                 else -> {
+                    val orphan = status == null && System.currentTimeMillis() - task.createdAt > 15_000L
                     if (active) {
                         Text("下载中…", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else if (orphan) {
+                        Text(
+                            "下载记录已丢失（系统下载服务的数据被清理或重置），可点「重试」重新下载",
+                            fontSize = 11.5.sp,
+                            color = MaterialTheme.colorScheme.error,
+                            lineHeight = 16.sp
+                        )
                     } else {
                         Text(
                             "等待系统下载服务…",
@@ -407,7 +435,13 @@ private fun DownloadCard(
                     }
                     Spacer(Modifier.height(4.dp))
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        SmallAction("取消", onCancel)
+                        if (orphan) {
+                            SmallAction("移除", onRemove)
+                            Spacer(Modifier.width(4.dp))
+                            SmallAction("重试", onRetry, primary = true)
+                        } else {
+                            SmallAction("取消", onCancel)
+                        }
                     }
                 }
             }

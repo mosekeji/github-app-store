@@ -66,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -134,6 +135,8 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
             }
             readme = doc
             if (doc == null) readmeError = "该仓库没有 README，仍可下载 Release 文件。"
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             readme = null
             readmeError = e.message ?: "README 加载失败"
@@ -208,6 +211,8 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
                 withContext(Dispatchers.IO) { GithubApi.setStarred(repo.owner, repo.name, true) }
                 starred = true
                 Toast.makeText(context, "已 Star ${repo.fullName}", Toast.LENGTH_SHORT).show()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Toast.makeText(context, e.message ?: "打星失败，请稍后重试", Toast.LENGTH_LONG).show()
             } finally {
@@ -226,6 +231,8 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
                     GithubApi.getReleases(repo.owner, repo.name, repo.defaultBranch)
                 }
                 releases = list
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 releasesError = e.message ?: "Release 加载失败"
             } finally {
@@ -244,15 +251,22 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
             IconButton(onClick = onBack) {
                 Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = MaterialTheme.colorScheme.onSurface)
             }
-            Text(
-                text = repo.fullName,
-                modifier = Modifier.weight(1f),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "${repo.owner}/",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+                Text(
+                    text = repo.name,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             IconButton(onClick = { shareRepo(context, repo) }) {
                 Icon(Icons.Filled.Share, contentDescription = "分享项目", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -261,32 +275,43 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
             }
         }
 
+        val heroShape = RoundedCornerShape(22.dp)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)),
+                .padding(horizontal = 16.dp)
+                .clip(heroShape)
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            MaterialTheme.colorScheme.surface
+                        )
+                    ),
+                    heroShape
+                ),
+            shape = heroShape,
+            color = Color.Transparent,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             shadowElevation = 1.dp
         ) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    ProjectAvatar(repo, 42.dp)
+                    ProjectAvatar(repo, 44.dp)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = repo.fullName,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
+                            text = repo.name,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "${repo.owner} · ${repo.license ?: "未标注许可证"}",
-                            fontSize = 11.5.sp,
+                            text = "${repo.owner} · ${repo.language ?: "未标注语言"} · ${repo.license ?: "未标注许可证"}",
+                            fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -377,9 +402,9 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
                 .weight(1f)
                 .padding(horizontal = 16.dp)
                 .padding(bottom = 10.dp),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             shadowElevation = 1.dp
         ) {
             val doc = readme
@@ -1130,20 +1155,20 @@ private fun StarButton(
 ) {
     val filled = loggedIn && starred == true
     val tint = when {
-        !loggedIn -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-        filled -> Color(0xFFD97706)
-        else -> MaterialTheme.colorScheme.primary
+        !loggedIn -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+        filled -> XStarInk
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val background = when {
-        !loggedIn -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f)
-        filled -> Color(0xFFD97706).copy(alpha = 0.12f)
-        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        !loggedIn -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+        filled -> XStarSoft
+        else -> MaterialTheme.colorScheme.surface
     }
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(10.dp))
             .background(background)
-            .border(1.dp, tint.copy(alpha = if (!loggedIn) 0.25f else 0.45f), RoundedCornerShape(10.dp))
+            .border(1.dp, if (filled) XStar.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
             .clickable(enabled = !busy, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
