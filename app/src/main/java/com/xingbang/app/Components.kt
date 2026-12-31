@@ -1,6 +1,5 @@
 package com.xingbang.app
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,7 +25,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -38,7 +36,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -202,12 +203,22 @@ fun RepoCard(
 
     val isTop1 = rank == 1
     val shape = RoundedCornerShape(20.dp)
+    // 卡片底色：Top 1 用淡绿渐变，其余为纯白/深色表面色。
+    val cardBg: Brush = if (isTop1) topOneBrush() else SolidColor(MaterialTheme.colorScheme.surface)
     Box(modifier = modifier) {
-        Surface(
+        // 顺序必须是 阴影 → 裁剪 → 背景 → 描边 → 点击：
+        // 阴影要画在最底层，否则会叠在渐变/底色上面，形成一圈灰边。
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .shadow(1.dp, shape, clip = false)
                 .clip(shape)
-                .then(if (isTop1) Modifier.background(topOneBrush(), shape) else Modifier)
+                .background(cardBg, shape)
+                .border(
+                    1.dp,
+                    if (isTop1) XTopOneLine else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
+                    shape
+                )
                 .combinedClickable(
                     onClick = onClick,
                     onLongClick = {
@@ -216,11 +227,7 @@ fun RepoCard(
                             menuOpen = true
                         }
                     }
-                ),
-            shape = shape,
-            color = if (isTop1) Color.Transparent else MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, if (isTop1) XTopOneLine else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f)),
-            shadowElevation = 1.dp
+                )
         ) {
             Row(Modifier.padding(horizontal = 11.dp, vertical = 10.dp), verticalAlignment = Alignment.Top) {
                 if (rank != null) {
