@@ -66,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
@@ -276,10 +277,12 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
         }
 
         val heroShape = RoundedCornerShape(22.dp)
-        Surface(
+        // 阴影放在最底层，背景与描边依次叠在上面，避免透明 Surface 的阴影盖住渐变。
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
+                .shadow(1.dp, heroShape, clip = false)
                 .clip(heroShape)
                 .background(
                     Brush.linearGradient(
@@ -289,11 +292,8 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
                         )
                     ),
                     heroShape
-                ),
-            shape = heroShape,
-            color = Color.Transparent,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            shadowElevation = 1.dp
+                )
+                .border(1.dp, MaterialTheme.colorScheme.outline, heroShape)
         ) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

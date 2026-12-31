@@ -65,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -629,17 +630,16 @@ private fun LoginView(authError: String?, onLoggedIn: () -> Unit, onLogout: () -
 @Composable
 private fun ProfileCard(user: GithubUser, repoCount: Int?, onLogout: () -> Unit) {
     val shape = RoundedCornerShape(22.dp)
-    Surface(
+    // 阴影在最底层，裁剪后铺渐变，避免透明 Surface 的阴影叠在渐变上形成灰边。
+    Box(
         modifier = Modifier
             .fillMaxWidth()
+            .shadow(3.dp, shape, clip = false)
             .clip(shape)
             .background(
                 Brush.linearGradient(listOf(Color(0xFF16263C), Color(0xFF0B1A16))),
                 shape
-            ),
-        shape = shape,
-        color = Color.Transparent,
-        shadowElevation = 3.dp
+            )
     ) {
         Column(Modifier.padding(15.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
