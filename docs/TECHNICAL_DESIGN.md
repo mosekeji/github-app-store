@@ -219,13 +219,13 @@
 
 ### 3.7 设置
 
-设置页按五个分区纵向排列，顶部有一行锚点标签（接口线路 / 下载线路 / 项目汉化 / 存储与下载 / 关于），点击平滑滚动到对应分区，滚动时根据位置高亮当前分区。每个分区标题由 28dp 图标块、15.5sp / 800 字重 / 字距 0.7 的主标题与 10.5sp 副标题组成；卡片内用左侧绿色竖条子标题再分层；大段说明折叠为一行「说明」行，点击展开 / 收起。
+设置页按五个分区纵向排列，顶部有一行锚点标签（接口线路 / 下载线路 / 项目汉化 / 存储与下载 / 关于），点击平滑滚动到对应分区，滚动时根据位置高亮当前分区；锚点下方是「运行状态」总览卡，汇总接口线路、下载镜像可用数量与上次测速时间，并带「重新测速」入口。输入框均为 450ms 防抖保存（离开页面时也会落盘），自定义 API 地址与下载加速地址在保存前校验是否为合法 `https://` 地址，非法时标红且不保存。每个分区标题由 28dp 图标块、15.5sp / 800 字重 / 字距 0.7 的主标题与 10.5sp 副标题组成；卡片内用左侧绿色竖条子标题再分层；大段说明折叠为一行「说明」行，点击展开 / 收起。
 
 1. **接口线路**（副标题「GitHub API · Token · 当前路由」）
    - “当前线路”三条：API 直连（系统 DNS）、API 优选 IP 直连、匿名 API 反代，显示延迟或“不可用”。
    - “自定义 API 地址”：留空使用 `https://api.github.com`，可填兼容 GitHub REST 的反代地址；修改即时生效并按新地址重建候选线路。
    - “GitHub Token（可选）”：密码样式输入框，仅保存在本机；说明匿名限额（60 次/小时、搜索 10 次/分钟）与 Token 配额（5,000 次/小时、搜索 30 次/分钟）。
-   - “直连失败时允许经加速线路转发 Token”开关：**默认开启**。关闭后带 Token 的请求只在直连 / 自定义 API 地址上执行，不再经公共反代转发。切换时清空 API 内存缓存。
+   - “直连失败时允许经加速线路转发 Token”开关：**默认关闭**（隐私优先）。关闭时带 Token 的请求只在直连 / 自定义 API 地址上执行，不经公共反代转发；需要时可在设置页手动开启。切换时清空 API 内存缓存。
    - 说明折叠：匿名限额、应用内 DNS 与 Token 反代规则。
 2. **下载线路**（副标题「下载镜像 · 测速 · 自定义代理」）
    - “自动选择加速线路”开关（`mirrorsEnabled`）；下方状态行显示「N/M 条可用 · MM-dd HH:mm 更新 · 来源 xxx」与“立即更新”按钮（手动触发 `NetworkConfig.refresh(context, manual = true)`）。
@@ -310,7 +310,7 @@ app/src/main/
 | `translate_api_base` | `translateApiBase` | `https://api.siliconflow.cn/v1` | OpenAI 兼容接口地址 |
 | `translate_api_key` | `translateApiKey` | `""` | 翻译接口 Key |
 | `translate_model` | `translateModel` | `Qwen/Qwen2.5-7B-Instruct` | 翻译模型名 |
-| `token_via_mirror` | `tokenViaMirror` | `true` | 直连失败时是否允许 Token 经加速线路转发 |
+| `token_via_mirror` | `tokenViaMirror` | `false` | 直连失败时是否允许 Token 经加速线路转发 |
 | `update_source` | `updateSource` | `"gitee"` | 更新源，仅接受 `gitee` / `github` |
 | `pinned_mirror` | `pinnedMirror` | `""` | 手动固定的下载镜像前缀；为空时自动选最快 |
 
@@ -424,7 +424,7 @@ app/src/main/
 
 - Token 只保存在本机 `SharedPreferences`，不写入日志、不上传到除 GitHub 之外的任何服务（除用户主动开启的 Token 转发线路）。
 - 带 Token 的公开只读请求（如首页、搜索、README）：仍可作为匿名请求走公共反代（反代线路 `sendToken = false`），避免直连失败时整个应用不可用。
-- 带 Token 的账号 / 私有请求：默认只走直连与自定义 API；`tokenViaMirror` 默认开启，开启时若直连不通会改走公共反代，并在设置页明确告知“令牌可能被线路方看到，可自行关闭”。关闭后不再生成 Token 反代线路。
+- 带 Token 的账号 / 私有请求：默认只走直连与自定义 API；`tokenViaMirror` 默认关闭；手动开启后若直连不通会改走公共反代，设置页明确告知“令牌可能被线路方看到”。关闭时不生成 Token 反代线路。
 - 匿名只读反代不会携带 Authorization 头；代码中通过 `Route.sendToken` 在构造请求时决定是否附加 Token，匿名线路强制使用空 Token。
 - 代码中不硬编码任何令牌或密钥（发布、测试所用凭据均来自本地临时文件，不进入仓库）。
 
@@ -697,7 +697,7 @@ app/src/main/
 
 | 风险点 | 处理方式 |
 | --- | --- |
-| Token 泄露到网络线路 | 匿名反代不携带 Token；Token 反代默认开启但可在设置关闭，关闭后带 Token 请求只走直连或自定义 API；设置页明确提示线路方可见令牌 |
+| Token 泄露到网络线路 | 匿名反代不携带 Token；Token 反代默认关闭，开启后带 Token 请求在直连失败时才走公共反代；设置页明确提示线路方可见令牌 |
 | Token 本地存储 | 仅存应用私有 `SharedPreferences`，不参与备份导出以外的共享；界面输入为密码样式；不写日志 |
 | WebView 注入 | `marked` + `DOMPurify` 净化；Markdown 文本 JSON 转义注入；关闭 DOM Storage / 文件访问 / 混合内容；外部链接交系统浏览器 |
 | 路径穿越 | 下载子目录每段替换非法字符并去除 `..` |
@@ -735,7 +735,7 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
   ```
 
   产物位于 `app/build/outputs/apk/`。离线环境可在命令前加 `--offline` 并设置 `GRADLE_USER_HOME`（缓存齐全时）。
-- **签名**：当前 `release` 构建复用 debug 签名（`signingConfig = signingConfigs.getByName("debug")`），用于内部测试与自用分发；正式上架前应替换为自己的 keystore 并在 CI 中通过环境变量注入密码。`isMinifyEnabled = false`，未启用代码混淆。
+- **签名**：当前 `release` 构建复用 debug 签名（`signingConfig = signingConfigs.getByName("debug")`），用于内部测试与自用分发；正式上架前应替换为自己的 keystore 并在 CI 中通过环境变量注入密码。`isMinifyEnabled = true` + `isShrinkResources = true`，启用 R8 代码压缩与资源压缩（规则见 `app/proguard-rules.pro`），0.12.1 起安装包由约 11.4 MB 降到约 1.7 MB。`allowBackup = false`，Token 与翻译 Key 不进入系统云备份。
 - **远程配置**：仓库根目录 `network-config.json` 即 App 启动拉取的配置源，修改后推送到两个平台的主分支即可热更新线路，无需发版（详细格式见 6.3）。
 
 ---
