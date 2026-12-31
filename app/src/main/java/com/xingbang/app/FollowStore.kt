@@ -7,8 +7,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 本地「关注」存储：纯本机书签，不依赖登录、不产生任何网络请求。
- * 关注时保存 Repo 快照（名称、描述、语言、Star、头像等），关注列表离线也能直接展示。
+ * 本地「关注」存储：纯本机书签，不依赖登录，展示与导入导出都不需要网络。
+ * 关注时保存 Repo 快照（名称、描述、语言、Star、头像等），关注列表离线也能直接展示；
+ * 列表按最近更新时间（pushedAt，回退 updatedAt）倒序排列，最新发布更新的排在最前。
+ * 联网刷新由 [FollowRefresher] 负责，刷新成功后通过 [applyRefreshed] 更新快照并重排。
  */
 object FollowStore {
     const val MAX_ITEMS = 200
@@ -18,10 +20,13 @@ object FollowStore {
     private lateinit var prefs: SharedPreferences
     private var initialized = false
 
-    /** 最新关注的排在最前；Compose 直接订阅该列表。 */
+    /** 按最近更新时间倒序：最新发布更新的排在最前，没有时间的排最后（保持原相对顺序）。 */
     val items = mutableStateListOf<Repo>()
 
     val count: Int get() = items.size
+
+    fun sortedByUpdate(list: List<Repo>): List<Repo> =
+        list.sortedWith(compareByDescending<Repo> { it.updateTimeMillis() ?: Long.MIN_VALUE })
 
     fun init(context: Context) {
         if (initialized) return
@@ -39,7 +44,15 @@ object FollowStore {
                 }
             }
         }
+        // 兼容旧版本按「最新关注在前」保存的列表：启动时按最近更新时间重排。
+        val loaded = items.toList()
+        val ordered = sortedByUpdate(loaded)
         initialized = true
+        if (ordered != loaded) {
+            items.clear()
+            items.addAll(ordered)
+            persist()
+        }
     }
 
     fun isFollowed(repo: Repo): Boolean = items.any { same(it, repo) }
@@ -60,8 +73,35 @@ object FollowStore {
         }
         if (items.size >= MAX_ITEMS) return null
         items.add(0, repo)
-        persist()
+        sortAndPersist()
         return true
+    }
+
+    /** 用联网刷新到的最新仓库快照替换本地快照，并按最近更新时间重新排序。 */
+    fun applyRefreshed(updated: List<Repo>) {
+        if (updated.isEmpty()) return
+        val fresh = updated.associateBy { "${it.owner.lowercase()}/${it.name.lowercase()}" }
+        var changed = false
+        val merged = items.map { cur ->
+            val next = fresh["${cur.owner.lowercase()}/${cur.name.lowercase()}"]
+            if (next != null && next != cur) {
+                changed = true
+                next
+            } else {
+                cur
+            }
+        }
+        if (!changed) return
+        items.clear()
+        items.addAll(sortedByUpdate(merged))
+        persist()
+    }
+
+    private fun sortAndPersist() {
+        val ordered = sortedByUpdate(items)
+        items.clear()
+        items.addAll(ordered)
+        persist()
     }
 
     fun remove(owner: String, name: String) {
@@ -95,7 +135,7 @@ object FollowStore {
     /**
      * 合并导入关注：兼容 `{ "items": [...] }` 导出文件与裸数组，数组元素可以是 Repo 对象
      * 或简写的 "owner/name" 字符串。按 owner/name 去重（忽略大小写），已存在的跳过，
-     * 导入项按原顺序放在现有列表最前面；超过 MAX_ITEMS 的部分不导入。
+     * 导入后按最近更新时间倒序排列；超过 MAX_ITEMS 的部分不导入。
      */
     fun importJson(raw: String): ImportResult {
         val text = raw.trim().removePrefix("\uFEFF")
@@ -147,7 +187,7 @@ object FollowStore {
         }
         if (added > 0) {
             items.clear()
-            items.addAll(merged)
+            items.addAll(sortedByUpdate(merged))
             persist()
         }
         return ImportResult(parsed = true, added = added, duplicate = duplicate, invalid = invalid, overLimit = overLimit)

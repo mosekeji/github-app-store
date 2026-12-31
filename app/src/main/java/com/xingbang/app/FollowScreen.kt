@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,12 +22,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,18 +41,28 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * 底部「关注」Tab：直接展示本机关注的项目，卡片右下角显示最近更新时间。
- * 关注是本地书签快照，不发网络请求；长按卡片可取消关注；右上角可导出 / 导入备份。
+ * 底部「关注」Tab：直接展示本机关注的项目，按最近更新时间（pushedAt）倒序，
+ * 最新发布更新的排在最前；卡片右下角显示最近更新时间。
+ * 进入页面时静默刷新一次（10 分钟节流），右上角「刷新」可手动强制刷新；
+ * 刷新失败保留本地快照，离线也能正常查看。长按卡片可取消关注；右上角可导出 / 导入备份。
  */
 @Composable
 fun FollowScreen(onOpenRepo: (Repo) -> Unit) {
     val context = LocalContext.current
     val follows = FollowStore.items
+    val scope = rememberCoroutineScope()
+    val refreshing by FollowRefresher.refreshing
+
+    // 进入关注页自动刷新一次：拉取最新 pushedAt 后重新排序；不阻塞页面，失败保留旧快照。
+    LaunchedEffect(follows.isNotEmpty()) {
+        if (follows.isNotEmpty()) FollowRefresher.refresh(force = false)
+    }
 
     fun toggleFollow(repo: Repo) {
         when (FollowStore.toggle(repo)) {
@@ -169,16 +185,70 @@ fun FollowScreen(onOpenRepo: (Repo) -> Unit) {
                     )
                 }
             }
-            Text(
-                text = if (follows.isEmpty()) {
-                    "保存在本机 · 不需要登录 GitHub · 可导入备份"
-                } else {
-                    "保存在本机 · 长按可取消关注 · 支持导入导出"
-                },
-                fontSize = 11.5.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp, end = 8.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (follows.isEmpty()) {
+                        "保存在本机 · 不需要登录 GitHub · 可导入备份"
+                    } else {
+                        "按最近更新时间排序 · 长按可取消关注 · 支持导入导出"
+                    },
+                    fontSize = 11.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                if (follows.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(enabled = !refreshing) {
+                                scope.launch {
+                                    val result = FollowRefresher.refresh(force = true)
+                                    val message = when {
+                                        result.updated > 0 -> buildString {
+                                            append("已刷新 ${result.updated} 个关注，按最近更新排序")
+                                            if (result.rateLimited || result.quotaSkipped > 0) {
+                                                append("（接口额度不足，其余保持原记录）")
+                                            }
+                                        }
+                                        result.rateLimited || (result.quotaSkipped > 0 && result.failed == 0) ->
+                                            "接口额度不足，稍后再试；可在「设置」填写 Token 提高额度"
+                                        else -> "刷新失败，已保留本地记录"
+                                    }
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (refreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(11.dp),
+                                strokeWidth = 1.5.dp,
+                                color = FollowBlue
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "刷新关注",
+                                tint = FollowBlue,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = if (refreshing) "更新中" else "刷新",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = FollowBlue
+                        )
+                    }
+                }
+            }
         }
 
         if (follows.isEmpty()) {

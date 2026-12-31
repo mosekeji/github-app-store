@@ -101,12 +101,14 @@
 
 **关注页**（底部第二个 Tab，由 `FollowScreen` 实现）：
 
-- 标题「关注」+ 数量角标，副标题「保存在本机 · 长按可取消关注 · 支持导入导出」；无关注时副标题为「保存在本机 · 不需要登录 GitHub · 可导入备份」。
-- 标题行右侧提供「导入 / 导出」按钮，没有关注时「导出」置灰；空状态页另提供「导入关注备份」按钮。
+- 标题「关注」+ 数量角标，副标题「按最近更新时间排序 · 长按可取消关注 · 支持导入导出」；无关注时副标题为「保存在本机 · 不需要登录 GitHub · 可导入备份」。
+- 标题行右侧提供「导入 / 导出」按钮，没有关注时「导出」置灰；空状态页另提供「导入关注备份」按钮。副标题右侧在有关注时显示「刷新」按钮（更新中显示转圈 +「更新中」）。
 - **导出**：系统文件选择器创建 JSON 文件（默认名 `GitHub星榜-关注-yyyyMMdd-HHmm.json`），内容包含 `app`、`format`（`xingbang-follows`）、`version`、`exportedAt`、`count` 与 `items`（完整 `Repo` 快照数组），不需要存储权限。
-- **导入**：读取所选 JSON，兼容导出文件、裸数组以及 `owner/name` 字符串或 GitHub 项目链接；按 `owner/name` 忽略大小写去重后合并，已存在的跳过，导入项排在现有列表前面，上限仍为 200，超出部分忽略；完成后 Toast 汇报「已导入 N 个，跳过 M 个已存在，忽略 K 条无效记录」等结果。
-- 列表直接读取 `FollowStore.items`（最新关注在前），不显示名次；卡片长按弹出「取消关注」，点击进入详情。
-- 卡片右下角显示「最近更新」：时间取 `pushedAt`，为空时回退 `updatedAt`；刚刚 / N 分钟前 / N 小时前 / N 天前，超过 30 天显示 `MM-dd`（跨年 `yyyy-MM-dd`）。关注列表是本机快照，时间反映关注时保存的数据，不额外发网络请求刷新。
+- **导入**：读取所选 JSON，兼容导出文件、裸数组以及 `owner/name` 字符串或 GitHub 项目链接；按 `owner/name` 忽略大小写去重后合并，已存在的跳过，上限仍为 200，超出部分忽略；导入后统一按最近更新时间倒序排列；完成后 Toast 汇报「已导入 N 个，跳过 M 个已存在，忽略 K 条无效记录」等结果。
+- **排序规则**：列表按项目最近更新时间倒序，最新发布更新的排在最前；时间取 `pushedAt`，为空时回退 `updatedAt`，无法解析或两者都为空的记录排在最后（保持原相对顺序）。排序在 `FollowStore` 内完成：启动加载旧数据时自动重排、关注 / 导入后重排、刷新成功应用新快照后重排。
+- **刷新机制**（`FollowRefresher`）：进入关注页时静默自动刷新一次（10 分钟内只自动刷新一次），点击副标题右侧「刷新」可手动强制刷新。刷新前查询 `/rate_limit` 剩余额度并预留 10 次给其他页面，额度不足时优先刷新本地时间最旧的项目（`GithubApi.refreshRepo` 使用短超时客户端，最多尝试两条线路）；并发 4，遇到 403/429 限流立即停止后续请求，连续 4 个请求失败则判定网络不可用并提前熔断；刷新成功的新快照经 `FollowStore.applyRefreshed` 整体替换后重排并持久化，失败的记录保留旧快照。
+- 列表读取 `FollowStore.items`，不显示名次；卡片长按弹出「取消关注」，点击进入详情。
+- 卡片右下角显示「最近更新」：时间取 `pushedAt`，为空时回退 `updatedAt`；刚刚 / N 分钟前 / N 小时前 / N 天前，超过 30 天显示 `MM-dd`（跨年 `yyyy-MM-dd`），与列表排序依据保持一致。离线或刷新失败时显示本机快照中保存的时间。
 - 关注页卡片不再显示蓝色书签角标（页面本身即关注列表）。
 - 空状态：蓝色书签图标 +「还没有关注的项目」+「在榜单页长按项目卡片，或在项目详情页点击「关注」，就会出现在这里。」+「导入关注备份」按钮 +「关注只保存在本机，可导出 JSON 备份换机恢复」。
 
@@ -146,8 +148,8 @@
 | 已关注数达到 200（`FollowStore.MAX_ITEMS`） | 未关注态 | Toast “关注已达上限（200 个），请先取消部分关注”，不写入 |
 
 - 按钮是否已关注由 `FollowStore.isFollowed(repo)` 推导；`FollowStore.items` 是 `SnapshotStateList`，详情页按钮、列表卡片角标、榜单入口数量徽标、关注列表订阅同一份状态，任一处切换都会即时联动。
-- 关注与 Star 完全解耦：Star 调用 GitHub API 且需要 Token，关注只读写本机存储、不产生任何网络请求。
-- 进入详情页时不会自动刷新关注快照；关注列表展示的是关注当时的名称、描述、语言、Star 等数据，点进详情后照常请求最新 README、Release。
+- 关注与 Star 完全解耦：Star 调用 GitHub API 且需要 Token；关注 / 取消关注只读写本机存储，不产生任何网络请求。
+- 只在关注页刷新快照时（进入页面自动刷新或手动点「刷新」）才发网络请求更新 `Repo` 快照，失败保留本地数据；进入详情页时不会自动刷新关注快照，关注列表离线仍可展示与排序，点进详情后照常请求最新 README、Release。
 
 #### 3.3.3 项目分享
 
@@ -264,7 +266,8 @@ app/src/main/
 ├── java/com/xingbang/app/
 │   ├── MainActivity.kt        # 单 Activity、导航框架、下载权限、更新弹窗
 │   ├── HomeScreen.kt          # 榜单、周期切换、顶部分类标签、搜索
-│   ├── FollowScreen.kt        # 底部关注 Tab：关注列表、空状态、最近更新时间、导入导出
+│   ├── FollowScreen.kt        # 底部关注 Tab：按最近更新时间排序的关注列表、自动/手动刷新、空状态、导入导出
+│   ├── FollowRefresher.kt     # 关注列表联网刷新（额度检查、并发 4、短超时、限流/失败熔断）
 │   ├── DetailScreen.kt        # 详情、分享按钮、Star 与关注按钮、版本手风琴下载弹层、README/翻译状态
 │   ├── ReleaseNotes.kt        # Release 更新说明（body）的轻量 Markdown 解析
 │   ├── DownloadsScreen.kt     # 下载任务列表与操作
@@ -321,7 +324,7 @@ app/src/main/
 | 存储 | 位置 / 键 | 内容 |
 | --- | --- | --- |
 | 下载任务 | `xingbang_downloads` / `tasks` | 任务 JSON 数组（`id`、`owner`、`repo`、`tag`、`fileName`、`size`、`url`、`sha256`、`relativePath`、`createdAt`、`candidates`、`attempt`） |
-| 项目关注 | `xingbang_follows` / `items` | `Repo` 快照 JSON 数组（最新关注在前，最多 200 条；字段同 `Repo`，缺失字段回退默认值，无法解析的记录忽略） |
+| 项目关注 | `xingbang_follows` / `items` | `Repo` 快照 JSON 数组（按最近更新时间倒序，最多 200 条；字段同 `Repo`，缺失字段回退默认值，无法解析的记录忽略） |
 | 网络测速结果 | `NetworkConfig` 内部 SharedPreferences | 镜像列表与排序、镜像吞吐 `spd`、镜像失败计数与冷却时间、API 反代列表与排序、候选 IP 与排序、API 延迟、更新时间、来源、配置版本、网络标识（切换 Wi-Fi / 移动网络后缓存失效）；API IP 请求期失败标记只存内存 30 秒，不持久化 |
 | 翻译缓存 | 内存 `LinkedHashMap`（LRU 1200 条）+ `filesDir/translate_cache/`（SHA-1 文件名，最多 900 个） | 文本 → 译文 |
 | API 响应缓存 | 进程内存 | 榜单、搜索、README 等，TTL 5 分钟 |
@@ -752,7 +755,7 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
 | Release 仅列最近 10 条 | 可按需增加“加载更多” |
 | 更新安装 | 走系统安装器，需要用户确认；不提供静默自更新 |
 | 签名 | 发布包仍使用 debug 签名，正式分发前需替换为正式 keystore |
-| 关注仅为本地列表 | 最多 200 个项目，快照不自动刷新，不跨设备同步；不提供“全部清空”，需逐个取消关注 |
+| 关注仅为本地列表 | 最多 200 个项目；进入关注页自动刷新快照（10 分钟节流，受 API 额度限制），离线时展示本地快照；不跨设备同步，不提供“全部清空”，需逐个取消关注 |
 
 ---
 
@@ -771,7 +774,8 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
 | 详情页、Star 按钮、版本手风琴下载弹层 | `DetailScreen.kt` |
 | Release 更新日志解析（ReleaseNotesParser） | `ReleaseNotes.kt` |
 | 账号登录、仓库管理、发布 Release | `MeScreen.kt` |
-| 关注存储、切换、快照 JSON、上限 | `FollowStore.kt` |
+| 关注存储、按更新时间排序、切换、快照 JSON、上限、刷新应用 | `FollowStore.kt` / `Models.kt` |
+| 关注列表刷新（额度预算、并发、熔断） | `FollowRefresher.kt` / `GithubApi.kt`（`refreshRepo`、`coreRateLimit`） |
 | 榜单关注入口、关注列表、分享文本与分享 Intent | `HomeScreen.kt` / `DetailScreen.kt` |
 | 设置界面（含关于与更新） | `SettingsScreen.kt` |
 | 版本检查与双源回退 | `UpdateManager.kt` |

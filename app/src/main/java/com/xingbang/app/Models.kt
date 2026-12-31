@@ -24,6 +24,17 @@ data class Repo(
     val initial: String get() = (owner.firstOrNull() ?: 'G').uppercaseChar().toString()
 }
 
+/**
+ * 项目最近更新时间（毫秒）：优先 `pushedAt`（最近推送 / 发布版本），为空时回退 `updatedAt`。
+ * 关注列表按该时间倒序排列，与卡片右下角「最近更新」展示的时间保持一致。
+ */
+fun Repo.updateTimeMillis(): Long? {
+    val iso = pushedAt?.takeIf { it.isNotBlank() } ?: updatedAt?.takeIf { it.isNotBlank() } ?: return null
+    return runCatching { java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli() }
+        .recoverCatching { java.time.Instant.parse(iso).toEpochMilli() }
+        .getOrNull()
+}
+
 data class GithubUser(
     val login: String,
     val name: String?,

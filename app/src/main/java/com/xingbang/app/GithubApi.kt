@@ -74,6 +74,16 @@ object GithubApi {
         runCatching { client.connectionPool.evictAll() }
     }
 
+    /**
+     * 关注列表批量刷新专用的短超时客户端：共用连接池与 DNS，但单次请求最多等 10 秒，
+     * 避免批量刷新时被某条慢线路拖住整个页面。
+     */
+    private val quickClient = client.newBuilder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
+        .build()
+
     private data class CacheEntry(val value: Any, val at: Long)
     private val cache = ConcurrentHashMap<String, CacheEntry>()
     private const val CACHE_TTL = 5 * 60 * 1000L
@@ -489,6 +499,97 @@ object GithubApi {
             val body = response.body?.string() ?: ""
             return parseRepo(JSONObject(body))
         }
+    }
+
+    /**
+     * 关注列表刷新：用短超时客户端查询单个仓库的最新快照，最多尝试两条线路。
+     * 404（删除/无权限）与 403/429（限流）直接抛出，不继续换线路，方便上层停止后续请求并保留旧快照。
+     */
+    fun refreshRepo(owner: String, name: String): Repo {
+        val url = apiUrl("/repos/$owner/$name")
+        val token = SettingsStore.githubToken.trim()
+        val routes = routesFor(url, hasToken = token.isNotEmpty(), write = false).take(2)
+        var firstError: IOException? = null
+        var lastApiError: ApiException? = null
+        for (route in routes) {
+            val finalUrl = route.resolve(url)
+            val routeToken = if (route.sendToken) token else ""
+            val request = newRequest(finalUrl, tokenOverride = routeToken)
+            val call = quickClient.newCall(request)
+            val response = try {
+                call.execute()
+            } catch (e: IOException) {
+                routeHealth[routeKey(route)] = false
+                if (firstError == null) firstError = e
+                if (!isCanceled(e, call) && isDirectRoute(route)) {
+                    NetworkConfig.reportApiIpFailure(currentApiIp)
+                }
+                continue
+            }
+            if (isDirectRoute(route)) NetworkConfig.reportApiIpSuccess(currentApiIp)
+            val code = response.code
+            if (code == 404) {
+                response.close()
+                throw ApiException(404, "仓库不存在或当前账号无权访问（404）")
+            }
+            if (code == 403 || code == 429) {
+                val err = try {
+                    check(response)
+                    ApiException(code, "请求失败（$code）")
+                } catch (e: ApiException) {
+                    e
+                } finally {
+                    response.close()
+                }
+                throw err
+            }
+            if (!response.isSuccessful) {
+                val err = try {
+                    check(response)
+                    ApiException(code, "请求失败（$code）")
+                } catch (e: ApiException) {
+                    e
+                } finally {
+                    response.close()
+                }
+                routeHealth[routeKey(route)] = false
+                lastApiError = err
+                continue
+            }
+            routeHealth[routeKey(route)] = true
+            try {
+                val body = response.body?.string() ?: "{}"
+                return parseRepo(JSONObject(body))
+            } catch (e: Exception) {
+                lastApiError = ApiException(code, "返回数据格式异常")
+            } finally {
+                response.close()
+            }
+        }
+        throw lastApiError ?: firstError ?: ApiException(0, "刷新失败")
+    }
+
+    data class CoreRate(val remaining: Int, val resetAt: Long)
+
+    /** 查询核心接口剩余额度；/rate_limit 本身不消耗额度，失败返回 null。 */
+    fun coreRateLimit(): CoreRate? {
+        val url = apiUrl("/rate_limit")
+        val token = SettingsStore.githubToken.trim()
+        val routes = routesFor(url, hasToken = token.isNotEmpty(), write = false).take(2)
+        for (route in routes) {
+            val request = newRequest(route.resolve(url), tokenOverride = if (route.sendToken) token else "")
+            try {
+                quickClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+                    val json = JSONObject(response.body?.string() ?: "{}")
+                    val core = json.optJSONObject("resources")?.optJSONObject("core") ?: return@use
+                    return CoreRate(core.optInt("remaining", 0), core.optLong("reset", 0L))
+                }
+            } catch (_: Exception) {
+                // 尝试下一条线路
+            }
+        }
+        return null
     }
 
     fun getReadme(owner: String, name: String, force: Boolean = false): ReadmeDoc? {
