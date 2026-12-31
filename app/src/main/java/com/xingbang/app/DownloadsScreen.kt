@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -52,35 +52,42 @@ fun DownloadsScreen() {
 
     LaunchedEffect(tasks.map { it.id }) {
         while (isActive) {
-            val snapshot = tasks.toList()
-            val ids = snapshot.map { it.id }
-            val now = if (ids.isEmpty()) {
-                emptyMap()
-            } else {
-                withContext(Dispatchers.IO) { DownloadStore.queryStatuses(context, ids) }
-            }
-            statuses = now
-            // 下载成功的线路清掉失败计数；带摘要的任务完成后做 SHA-256 校验。
-            for (t in snapshot) {
-                val st = now[t.id]
-                if (st?.state == DownloadManager.STATUS_SUCCESSFUL) {
-                    NetworkConfig.reportMirrorSuccess(t.candidates.getOrNull(t.attempt) ?: t.url)
-                    if (t.sha256 != null && t.verify == null) DownloadStore.requestVerify(context, t)
+            try {
+                val snapshot = tasks.toList()
+                val ids = snapshot.map { it.id }
+                val now = if (ids.isEmpty()) {
+                    emptyMap()
+                } else {
+                    withContext(Dispatchers.IO) { DownloadStore.queryStatuses(context, ids) }
                 }
-            }
-            // 当前线路失败且还有备用线路：自动切到下一条重新入队
-            var switched = false
-            for (t in snapshot) {
-                val st = now[t.id]
-                if (st != null && st.state == DownloadManager.STATUS_FAILED && t.attempt + 1 < t.candidates.size) {
-                    if (DownloadStore.failover(context, t)) switched = true
+                statuses = now
+                // 下载成功的线路清掉失败计数；带摘要的任务完成后做 SHA-256 校验。
+                for (t in snapshot) {
+                    val st = now[t.id]
+                    if (st?.state == DownloadManager.STATUS_SUCCESSFUL) {
+                        NetworkConfig.reportMirrorSuccess(t.candidates.getOrNull(t.attempt) ?: t.url)
+                        if (t.sha256 != null && t.verify == null) DownloadStore.requestVerify(context, t)
+                    }
                 }
+                // 当前线路失败且还有备用线路：自动切到下一条重新入队
+                var switched = false
+                for (t in snapshot) {
+                    val st = now[t.id]
+                    if (st != null && st.state == DownloadManager.STATUS_FAILED && t.attempt + 1 < t.candidates.size) {
+                        if (DownloadStore.failover(context, t)) switched = true
+                    }
+                }
+                if (switched) {
+                    delay(250)
+                    continue
+                }
+                delay(600)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 状态查询或线路切换异常不应让整个下载页崩溃，稍后重试。
+                delay(1500)
             }
-            if (switched) {
-                delay(250)
-                continue
-            }
-            delay(600)
         }
     }
 
@@ -156,7 +163,7 @@ fun DownloadsScreen() {
                         }
                     }
                 }
-                items(tasks, key = { it.id }) { task ->
+                itemsIndexed(tasks, key = { index, task -> "download-${task.id}-$index" }) { _, task ->
                     DownloadCard(
                         task = task,
                         status = statuses[task.id],

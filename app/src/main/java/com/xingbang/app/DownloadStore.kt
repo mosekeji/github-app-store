@@ -51,14 +51,18 @@ object DownloadStore {
         val raw = prefs.getString(KEY_TASKS, "[]") ?: "[]"
         try {
             val arr = JSONArray(raw)
+            val seenIds = HashSet<Long>()
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
                 val url = o.optString("url")
+                val id = o.optLong("id")
+                // 旧记录损坏或重复写入时跳过重复 id，避免列表 key 冲突导致崩溃。
+                if (!seenIds.add(id)) continue
                 val candidates = decodeCandidates(o.optJSONArray("candidates"))
                     .ifEmpty { listOf(url) }
                 tasks.add(
                     DownloadTask(
-                        id = o.optLong("id"),
+                        id = id,
                         owner = o.optString("owner"),
                         repo = o.optString("repo"),
                         tag = o.optString("tag"),
@@ -89,9 +93,13 @@ object DownloadStore {
         return list
     }
 
+    /** 序列化写入本地；先复制快照再遍历，避免与其它线程修改列表时抛出并发修改异常。 */
+    @Synchronized
     private fun persist() {
+        if (!initialized) return
+        val snapshot = tasks.toList()
         val arr = JSONArray()
-        tasks.forEach { t ->
+        snapshot.forEach { t ->
             val cand = JSONArray()
             t.candidates.forEach { cand.put(it) }
             arr.put(
@@ -328,13 +336,16 @@ object DownloadStore {
                 actual.equals(expect, ignoreCase = true) -> "ok"
                 else -> "fail"
             }
-            mainHandler.post {
-                val index = tasks.indexOfFirst { it.id == task.id }
-                if (index >= 0 && tasks[index].verify == null) {
-                    tasks[index] = tasks[index].copy(verify = result)
-                    persist()
-                }
-            }
+            mainHandler.post { applyVerify(task.id, result) }
+        }
+    }
+
+    @Synchronized
+    private fun applyVerify(id: Long, result: String) {
+        val index = tasks.indexOfFirst { it.id == id }
+        if (index >= 0 && tasks[index].verify == null) {
+            tasks[index] = tasks[index].copy(verify = result)
+            persist()
         }
     }
 

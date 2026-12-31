@@ -78,6 +78,127 @@ object FollowStore {
         }
     }
 
+    /**
+     * 导出全部关注为 JSON 文本：包含格式版本、导出时间与 Repo 快照数组，
+     * 导入时无需联网即可还原完整列表。
+     */
+    fun exportJson(): String {
+        val snapshot = items.toList()
+        val arr = JSONArray()
+        snapshot.forEach { arr.put(toJson(it)) }
+        val root = JSONObject()
+        root.put("app", "GitHub 星榜")
+        root.put("format", "xingbang-follows")
+        root.put("version", 1)
+        root.put("exportedAt", java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", java.util.Locale.US).format(java.util.Date()))
+        root.put("count", snapshot.size)
+        root.put("items", arr)
+        return root.toString(2)
+    }
+
+    /**
+     * 合并导入关注：兼容 `{ "items": [...] }` 导出文件与裸数组，数组元素可以是 Repo 对象
+     * 或简写的 "owner/name" 字符串。按 owner/name 去重（忽略大小写），已存在的跳过，
+     * 导入项按原顺序放在现有列表最前面；超过 MAX_ITEMS 的部分不导入。
+     */
+    fun importJson(raw: String): ImportResult {
+        val text = raw.trim().removePrefix("\uFEFF")
+        if (text.isEmpty()) return ImportResult(parsed = false)
+        val arr = try {
+            if (text.startsWith("[")) {
+                JSONArray(text)
+            } else {
+                JSONObject(text).optJSONArray("items") ?: return ImportResult(parsed = false)
+            }
+        } catch (_: Exception) {
+            return ImportResult(parsed = false)
+        }
+        var duplicate = 0
+        var invalid = 0
+        var overLimit = 0
+        val incoming = ArrayList<Repo>()
+        for (i in 0 until arr.length()) {
+            val repo = when (val value = arr.opt(i)) {
+                is JSONObject -> fromJson(value)
+                is String -> parseFullName(value)
+                else -> null
+            }
+            if (repo == null) {
+                invalid++
+                continue
+            }
+            if (incoming.any { same(it, repo) }) {
+                duplicate++
+                continue
+            }
+            incoming.add(repo)
+        }
+        val merged = ArrayList(items)
+        var added = 0
+        var insertAt = 0
+        for (repo in incoming) {
+            if (merged.any { same(it, repo) }) {
+                duplicate++
+                continue
+            }
+            if (merged.size >= MAX_ITEMS) {
+                overLimit++
+                continue
+            }
+            merged.add(insertAt, repo)
+            insertAt++
+            added++
+        }
+        if (added > 0) {
+            items.clear()
+            items.addAll(merged)
+            persist()
+        }
+        return ImportResult(parsed = true, added = added, duplicate = duplicate, invalid = invalid, overLimit = overLimit)
+    }
+
+    /** 解析 "owner/name" 或 GitHub 项目链接为最小 Repo 快照。 */
+    private fun parseFullName(value: String): Repo? {
+        val cleaned = value.trim()
+            .removePrefix("https://github.com/")
+            .removePrefix("http://github.com/")
+            .removePrefix("github.com/")
+            .trim('/')
+            .substringBefore('?')
+            .substringBefore('#')
+        val parts = cleaned.split('/').filter { it.isNotBlank() }
+        if (parts.size != 2) return null
+        val owner = parts[0]
+        val name = parts[1]
+        if (!validSegment(owner) || !validSegment(name)) return null
+        return Repo(
+            id = 0L,
+            owner = owner,
+            name = name,
+            fullName = "$owner/$name",
+            description = null,
+            language = null,
+            stars = 0,
+            forks = 0,
+            license = null,
+            defaultBranch = "main",
+            htmlUrl = "https://github.com/$owner/$name",
+            avatarUrl = null,
+            pushedAt = null,
+            createdAt = null
+        )
+    }
+
+    private fun validSegment(s: String): Boolean = s.isNotBlank() && s.all { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }
+
+    data class ImportResult(
+        val parsed: Boolean,
+        val added: Int = 0,
+        val duplicate: Int = 0,
+        val invalid: Int = 0,
+        val overLimit: Int = 0
+    )
+
     private fun same(a: Repo, b: Repo): Boolean =
         a.owner.equals(b.owner, ignoreCase = true) && a.name.equals(b.name, ignoreCase = true)
 

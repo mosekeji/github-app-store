@@ -1,6 +1,6 @@
 # GitHub 星榜 技术方案
 
-> **文档约定**：本文档描述 App 当前版本（`0.11.0`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
+> **文档约定**：本文档描述 App 当前版本（`0.12.0`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
 >
 > 文中原理示意图位于 `docs/tech/`，界面截图为真实界面（预置演示数据）位于 `docs/screenshots/`。
 
@@ -43,7 +43,7 @@
 
 ### 2.2 进程与运行模型
 
-- **单 Activity**：`MainActivity` 在 `onCreate` 中依次初始化 `SettingsStore`、`DownloadStore`、`FollowStore`、`NetworkConfig`、`Translator`，然后 `setContent { XingbangTheme { XingbangApp() } }`。
+- **单 Activity**：`MainActivity` 在 `onCreate` 中依次安装崩溃记录 `CrashLog.install`、初始化 `SettingsStore`、`DownloadStore`、`FollowStore`、`NetworkConfig`、`Translator`，然后 `setContent { XingbangTheme { XingbangApp() } }`。
 - **全局状态**：各 `object` 内部的 `mutableStateOf` 字段在组合范围内被读取时自动触发重组；无 ViewModel、无依赖注入框架。
 - **启动并发任务**：`XingbangApp` 内启动时并行执行：
   1. `NetworkConfig.ensureFresh(context)`：测速缓存有效期内直接复用（只校验远端配置版本，版本变化才重测），过期或上次全失败才重新拉取 `network-config.json` 并测速；同时调用 `DownloadStore.failoverFailed(context)` 续上失败任务、`DownloadStore.resumeVerify(context)` 补做未完成的 SHA-256 校验。
@@ -101,11 +101,14 @@
 
 **关注页**（底部第二个 Tab，由 `FollowScreen` 实现）：
 
-- 标题「关注」+ 数量角标，副标题「保存在本机 · 长按卡片可取消关注」；无关注时副标题为「保存在本机 · 不需要登录 GitHub」。
+- 标题「关注」+ 数量角标，副标题「保存在本机 · 长按可取消关注 · 支持导入导出」；无关注时副标题为「保存在本机 · 不需要登录 GitHub · 可导入备份」。
+- 标题行右侧提供「导入 / 导出」按钮，没有关注时「导出」置灰；空状态页另提供「导入关注备份」按钮。
+- **导出**：系统文件选择器创建 JSON 文件（默认名 `GitHub星榜-关注-yyyyMMdd-HHmm.json`），内容包含 `app`、`format`（`xingbang-follows`）、`version`、`exportedAt`、`count` 与 `items`（完整 `Repo` 快照数组），不需要存储权限。
+- **导入**：读取所选 JSON，兼容导出文件、裸数组以及 `owner/name` 字符串或 GitHub 项目链接；按 `owner/name` 忽略大小写去重后合并，已存在的跳过，导入项排在现有列表前面，上限仍为 200，超出部分忽略；完成后 Toast 汇报「已导入 N 个，跳过 M 个已存在，忽略 K 条无效记录」等结果。
 - 列表直接读取 `FollowStore.items`（最新关注在前），不显示名次；卡片长按弹出「取消关注」，点击进入详情。
 - 卡片右下角显示「最近更新」：时间取 `pushedAt`，为空时回退 `updatedAt`；刚刚 / N 分钟前 / N 小时前 / N 天前，超过 30 天显示 `MM-dd`（跨年 `yyyy-MM-dd`）。关注列表是本机快照，时间反映关注时保存的数据，不额外发网络请求刷新。
 - 关注页卡片不再显示蓝色书签角标（页面本身即关注列表）。
-- 空状态：蓝色书签图标 +「还没有关注的项目」+「在榜单页长按项目卡片，或在项目详情页点击「关注」，就会出现在这里。」+「关注只保存在本机」。
+- 空状态：蓝色书签图标 +「还没有关注的项目」+「在榜单页长按项目卡片，或在项目详情页点击「关注」，就会出现在这里。」+「导入关注备份」按钮 +「关注只保存在本机，可导出 JSON 备份换机恢复」。
 
 ### 3.3 项目详情
 
@@ -236,7 +239,7 @@
    - “仅 Wi-Fi 下载”开关（`wifiOnly`）：开启后 `DownloadManager.Request.setAllowedOverMetered(false)`；
    - “保存位置”：`Download/星榜`。
 5. **关于**（副标题「版本 · 更新源与免责声明」）
-   - 版本行显示 `版本名 · GitHub 星榜`（如 `0.11.0 · GitHub 星榜`）；
+   - 版本行显示 `版本名 · GitHub 星榜`（如 `0.12.0 · GitHub 星榜`）；
    - “检查更新”行：展示 `UpdateManager.lastCheckMessage`（失败为红色），检查中显示进度圈；点击执行 `UpdateManager.check(manual = true)`；
    - “更新源” chips：**码云（推荐，默认）** / GitHub，切换后写入 `SettingsStore.updateSource` 并清空旧检查结果；
    - 说明折叠：更新包下载方式与免责声明。
@@ -261,7 +264,7 @@ app/src/main/
 ├── java/com/xingbang/app/
 │   ├── MainActivity.kt        # 单 Activity、导航框架、下载权限、更新弹窗
 │   ├── HomeScreen.kt          # 榜单、周期切换、顶部分类标签、搜索
-│   ├── FollowScreen.kt        # 底部关注 Tab：关注列表、空状态、最近更新时间
+│   ├── FollowScreen.kt        # 底部关注 Tab：关注列表、空状态、最近更新时间、导入导出
 │   ├── DetailScreen.kt        # 详情、分享按钮、Star 与关注按钮、版本手风琴下载弹层、README/翻译状态
 │   ├── ReleaseNotes.kt        # Release 更新说明（body）的轻量 Markdown 解析
 │   ├── DownloadsScreen.kt     # 下载任务列表与操作
@@ -272,10 +275,11 @@ app/src/main/
 │   ├── Theme.kt               # 浅色/深色 Material 3 配色
 │   ├── Models.kt              # 数据模型与 Catalog（周期、分类）
 │   ├── SettingsStore.kt       # 设置持久化
-│   ├── FollowStore.kt         # 本地关注列表（JSON 快照、切换、上限 200）
-│   ├── GithubApi.kt           # GitHub REST 封装、多线路执行、缓存
-│   ├── NetworkConfig.kt       # 远程配置、镜像/反代/IP 测速与排序
+│   ├── FollowStore.kt         # 本地关注列表（JSON 快照、切换、上限 200、导入导出）
+│   ├── GithubApi.kt           # GitHub REST 封装、多线路执行、缓存、连接池卫生
+│   ├── NetworkConfig.kt       # 远程配置、镜像/反代/IP 测速与排序、API IP 失败标记
 │   ├── DownloadStore.kt       # 下载队列、候选线路、失败切换、打开
+│   ├── CrashLog.kt            # 未捕获异常记录（Android/data/.../files/crash）
 │   ├── Translate.kt           # 语言检测、结构化翻译、引擎链、译文缓存
 │   ├── MarkdownView.kt        # WebView 渲染 README
 │   └── UpdateManager.kt       # 版本检查、双源回退、弹窗状态
@@ -318,7 +322,7 @@ app/src/main/
 | --- | --- | --- |
 | 下载任务 | `xingbang_downloads` / `tasks` | 任务 JSON 数组（`id`、`owner`、`repo`、`tag`、`fileName`、`size`、`url`、`sha256`、`relativePath`、`createdAt`、`candidates`、`attempt`） |
 | 项目关注 | `xingbang_follows` / `items` | `Repo` 快照 JSON 数组（最新关注在前，最多 200 条；字段同 `Repo`，缺失字段回退默认值，无法解析的记录忽略） |
-| 网络测速结果 | `NetworkConfig` 内部 SharedPreferences | 镜像列表与排序、镜像吞吐 `spd`、镜像失败计数与冷却时间、API 反代列表与排序、候选 IP 与排序、API 延迟、更新时间、来源、配置版本、网络标识（切换 Wi-Fi / 移动网络后缓存失效） |
+| 网络测速结果 | `NetworkConfig` 内部 SharedPreferences | 镜像列表与排序、镜像吞吐 `spd`、镜像失败计数与冷却时间、API 反代列表与排序、候选 IP 与排序、API 延迟、更新时间、来源、配置版本、网络标识（切换 Wi-Fi / 移动网络后缓存失效）；API IP 请求期失败标记只存内存 30 秒，不持久化 |
 | 翻译缓存 | 内存 `LinkedHashMap`（LRU 1200 条）+ `filesDir/translate_cache/`（SHA-1 文件名，最多 900 个） | 文本 → 译文 |
 | API 响应缓存 | 进程内存 | 榜单、搜索、README 等，TTL 5 分钟 |
 | 下载文件 | `Download/星榜/<owner>/<repo>/<tag>/<fileName>` | 公共下载目录 |
@@ -364,6 +368,8 @@ app/src/main/
 ### 6.2 应用内 DNS 与优选 IP
 
 - 为 OkHttp 配置自定义 `Dns`：仅当查询主机为 `api.github.com` 时，优先返回 `NetworkConfig.apiIpCandidates()` 中的 IP（测速通过的优先，其后是全部候选）；`InetAddress.getByName(ip)` 仅解析字面 IP，不发起 DNS 请求；候选为空或均不可用时回退 `Dns.SYSTEM`。
+- **单 IP 失败快速切换**：直连请求失败时，把当前选中的 IP 记为失败（`apiIpFailUntil`，30 秒内排到候选末尾），并只对 API IP 候选做定向重测（`API_IP_RETRY_MIN_INTERVAL_MS = 8s` 节流，不重测镜像和反代）；重测成功后更新 `apiIpRanked`、清除成功 IP 的失败标记并清空 `routeHealth`，下一个请求直接尝试新的首选 IP；直连成功请求会清掉该 IP 的失败标记。
+- **连接池卫生**：`GithubApi` 的 OkHttp 连接池空闲 30 秒回收（`ConnectionPool(5, 30s)`）、25 秒 HTTP/2 心跳（`pingInterval`）；网络切换或测速刷新后调用 `evictConnections()` 主动丢弃旧连接，避免复用半开连接。
 - TLS 握手与证书校验仍按 `api.github.com`（SNI 与主机名校验不变），不安装任何证书。
 - 该机制只影响本 App 的 OkHttp 连接，不修改系统 DNS 或 hosts。
 
@@ -395,7 +401,7 @@ app/src/main/
 
 2. **缓存与重测策略**：
    - 测速结果 TTL：完整成功 6 小时，降级（部分失败）15 分钟；`ensureFresh` 发现缓存新鲜时只在后台拉取远端配置比对 `version`，版本未变直接复用缓存，不再测速；
-   - 网络标识变化（Wi-Fi ↔ 移动网络）使缓存立即失效；`markDirectBlocked()`（直连 TLS 失败）会通过 60 秒节流的 `requestAutoRefresh()` 触发后台重测；
+   - 网络标识变化（Wi-Fi ↔ 移动网络）使缓存立即失效并丢弃 OkHttp 旧连接；`markDirectBlocked()`（直连 TLS 失败）会通过 60 秒节流的 `requestAutoRefresh()` 触发后台重测；
    - 全部失败时保留上一次可用结果，不把线路清空。
 
 3. **四路并发测速**（全部在 IO 线程，短超时）：
@@ -408,7 +414,7 @@ app/src/main/
 4. **结果保存与排序**：
    - `downloadMirrors()`：手动固定镜像优先 → 有实测吞吐的按 Mbps 降序 → 延迟升序 → 冷却中 → 失败 → 未测速；
    - 镜像健康：`reportMirrorFailure(url)` 累计连续失败次数，连续 2 次进入 30 分钟冷却；`reportMirrorSuccess(url)` 成功后清零失败计数并解除冷却；冷却中的镜像排到末尾但仍会重试；
-   - `apiMirrorOrder()`：可用反代按延迟升序，其后是其余反代；`apiIpOrder() / apiIpCandidates()`：可用 IP 在前，其余候选在后；
+   - `apiMirrorOrder()`：可用反代按延迟升序，其后是其余反代；`apiIpOrder() / apiIpCandidates()`：可用 IP 在前，其余候选在后，请求期失败的 IP 30 秒内排到最后；
    - 每次成功后持久化到 SharedPreferences，下次启动先加载缓存，再按 TTL 决定是否刷新；
    - 若全部下载镜像不可用则给出 warning；若 API 直连与所有反代均不可用则提示检查网络。
 
@@ -480,10 +486,11 @@ app/src/main/
   - 返回 `true` 表示已重新入队。
 - **手动重试** `retry(context, task)`：用 `candidateUrls(task.url)` 重新生成候选（以当前设置中的首选线路为准），从第 0 条重新入队，替换旧任务记录。
 - **镜像健康反馈**：自动切换线路时调用 `NetworkConfig.reportMirrorFailure(task.url)`；下载成功时调用 `reportMirrorSuccess(url)` 清零失败计数。候选耗尽时触发网络配置异步重测。
+- **列表与线程稳定性**：`load()` 跳过重复的任务 id；列表使用 `download-{id}-{index}` 复合 key，避免旧记录或重复 id 触发 Compose key 冲突崩溃；轮询循环整体捕获异常（取消异常继续抛出）并 1.5 秒后重试；`failoverFailed` 与 `resumeVerify` 回到主线程执行，`persist()` 加锁并基于快照序列化，避免后台线程并发修改任务列表。
 - **启动补续** `failoverFailed(context)`：App 启动时扫描持久化的任务，对仍处于失败状态且还有候选线路的任务自动执行一次 `failover`，让上次退出前失败的下载继续尝试。
 - **SHA-256 校验**：完成的任务若带 `sha256` 且尚未校验，`requestVerify` 在后台计算下载文件哈希（优先 `openDownloadedFile`，失败回退 content URI），主线程写回 `verify`；`resumeVerify(context)` 在启动时补做未完成任务。卡片显示“SHA-256 校验通过 / 校验失败…建议重试 / 无法读取文件，未校验 / 正在校验…”。
 - **取消** `remove(context, id)`：从系统 DownloadManager 移除任务并删除本地记录；对于已完成任务，删除记录与删除文件由界面区分（`removeRecord(id)` 仅删本地记录，不删除已下载文件）。
-- **持久化**：每次任务入队、切换、移除后把 `tasks` 序列化为 JSON 写回 `xingbang_downloads`；启动时 `load()` 恢复，忽略损坏记录。
+- **持久化**：每次任务入队、切换、移除、校验结果回写后把 `tasks` 序列化为 JSON 写回 `xingbang_downloads`；启动时 `load()` 恢复，忽略损坏记录与重复 id。
 
 ### 7.5 打开与文件类型
 

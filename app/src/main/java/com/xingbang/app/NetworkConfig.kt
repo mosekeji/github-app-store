@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -23,6 +25,7 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -122,6 +125,12 @@ object NetworkConfig {
     /** 失败/握手异常触发后台重测的最小间隔，避免网络抖动时反复测速。 */
     private const val AUTO_REFRESH_MIN_INTERVAL_MS = 60 * 1000L
 
+    /** API 直连 IP 的请求期失败标记：失败后 30 秒内排到候选末尾，避免继续踩同一个坏 IP。 */
+    private const val API_IP_FAIL_MS = 30 * 1000L
+
+    /** 请求失败后只重测 API IP 候选的节流间隔（单域名定向恢复，不波及镜像与反代）。 */
+    private const val API_IP_RETRY_MIN_INTERVAL_MS = 8 * 1000L
+
     private lateinit var prefs: SharedPreferences
     private var initialized = false
     private var appContext: Context? = null
@@ -129,6 +138,14 @@ object NetworkConfig {
 
     @Volatile
     private var lastAutoRefreshAt = 0L
+    @Volatile
+    private var lastApiIpRefreshAt = 0L
+    @Volatile
+    private var apiIpRefreshing = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    /** api.github.com 直连 IP -> 失败截止时间（只保存在内存，30 秒后自动失效）。 */
+    private val apiIpFailUntil = ConcurrentHashMap<String, Long>()
     private var networkTag = 0L
 
     /** 一次镜像探测结果；speedMbps 为 -1 表示未测吞吐（如计费网络或延迟没进前列）。 */
@@ -224,12 +241,61 @@ object NetworkConfig {
 
     /**
      * api.github.com 解析候选：测速通过的 IP 优先，其后追加全部已知候选 IP，
-     * 尽量避免系统 DNS 被污染时落到错误地址；全部失败才由 OkHttp 回落系统 DNS。
+     * 请求期刚失败的 IP 排到末尾（30 秒），避免下一个请求继续落到同一个坏 IP；
+     * 全部失败才由 OkHttp 回落系统 DNS。
      */
     fun apiIpCandidates(): List<String> {
+        val now = System.currentTimeMillis()
         val ok = apiIpOrder()
         val rest = apiIps.filter { it !in ok } + DEFAULT_API_IPS.filter { it !in ok && it !in apiIps }
-        return (ok + rest).distinct()
+        val all = (ok + rest).distinct()
+        val (healthy, failed) = all.partition { (apiIpFailUntil[it] ?: 0L) <= now }
+        return healthy + failed
+    }
+
+    /** 直连 api.github.com 的请求失败时调用：当前 IP 记 30 秒失败，并后台只重测 API IP 候选。 */
+    fun reportApiIpFailure(ip: String?) {
+        if (ip.isNullOrBlank()) return
+        apiIpFailUntil[ip] = System.currentTimeMillis() + API_IP_FAIL_MS
+        requestApiIpRefresh()
+    }
+
+    /** 直连请求成功时清掉该 IP 的失败标记，让它按测速结果恢复正常排序。 */
+    fun reportApiIpSuccess(ip: String?) {
+        if (ip.isNullOrBlank()) return
+        apiIpFailUntil.remove(ip)
+    }
+
+    /**
+     * 单域名定向恢复：请求失败后只探测 API IP 候选（不重测镜像与反代），
+     * 成功后更新排序并清空运行期线路健康记忆，让下一个请求优先尝试新的首选 IP。
+     */
+    private fun requestApiIpRefresh() {
+        if (updating) return
+        val now = System.currentTimeMillis()
+        if (apiIpRefreshing) return
+        if (now - lastApiIpRefreshAt < API_IP_RETRY_MIN_INTERVAL_MS) return
+        lastApiIpRefreshAt = now
+        apiIpRefreshing = true
+        autoScope.launch {
+            try {
+                val candidates = (apiIps + DEFAULT_API_IPS).distinct()
+                val probes = probeApiIps(candidates)
+                if (probes.any { it.ok }) {
+                    val okIps = probes.filter { it.ok }.map { it.prefix }
+                    mainHandler.post {
+                        apiIpRanked = probes
+                        okIps.forEach { apiIpFailUntil.remove(it) }
+                        if (::prefs.isInitialized) persist()
+                        runCatching { GithubApi.clearRouteHealth() }
+                    }
+                }
+            } catch (_: Exception) {
+                // 定向重测失败不覆盖现有候选，留给下一次失败或全量刷新继续尝试
+            } finally {
+                apiIpRefreshing = false
+            }
+        }
     }
 
     /**
@@ -328,7 +394,11 @@ object NetworkConfig {
         if (lastUpdatedAt <= 0) return false
         // Wi-Fi 与移动网络切换、或重新接入新网络后，原来的排序不一定仍然最快，重新测一次。
         val currentTag = currentNetworkTag()
-        if (currentTag > 0 && networkTag > 0 && currentTag != networkTag) return false
+        if (currentTag > 0 && networkTag > 0 && currentTag != networkTag) {
+            // 网络切换后旧连接可能已经半开，先丢弃连接池再重测
+            runCatching { GithubApi.evictConnections() }
+            return false
+        }
         val age = System.currentTimeMillis() - lastUpdatedAt
         val apiOk = hasApiRoute()
         val dlOk = hasDownloadRoute()
@@ -415,6 +485,8 @@ object NetworkConfig {
         persist()
         // 测速结果变了，之前运行期记下的线路失败状态一并清零，让新排序生效。
         runCatching { GithubApi.clearRouteHealth() }
+        runCatching { GithubApi.evictConnections() }
+        apiIpFailUntil.clear()
         return true
     }
 

@@ -48,13 +48,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        CrashLog.install(applicationContext)
         SettingsStore.init(applicationContext)
         DownloadStore.init(applicationContext)
         FollowStore.init(applicationContext)
@@ -78,13 +77,12 @@ private fun XingbangApp() {
     var pendingDownload by remember { mutableStateOf<PendingDownload?>(null) }
 
     // 每次启动：测速结果在有效期内直接复用，过期或上次全失败才重新测速；
-    // 顺带把上次失败但还有候选线路的下载任务续上。
+    // 顺带把上次失败但还有候选线路的下载任务续上。下载任务列表是 Compose 状态，
+    // 统一在主线程修改，避免后台线程写入导致的并发异常。
     LaunchedEffect(Unit) {
         NetworkConfig.ensureFresh(context)
-        withContext(Dispatchers.IO) {
-            DownloadStore.failoverFailed(context)
-            DownloadStore.resumeVerify(context)
-        }
+        DownloadStore.failoverFailed(context)
+        DownloadStore.resumeVerify(context)
     }
 
     // 每次启动检查新版本，有新版本时弹窗提示。

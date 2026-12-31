@@ -1,6 +1,7 @@
 package com.xingbang.app
 
 import android.util.Base64
+import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
@@ -33,25 +34,45 @@ object GithubApi {
      * api.github.com 只返回测速选出的首选 IP，失败后由上层立刻切到反代线路，
      * 不再在同一个直连线路里逐个 IP 等超时（SNI 阻断时换 IP 无效）。
      */
+    /** 最近一次 DNS 选中的 api.github.com 直连 IP，用于请求失败时上报具体 IP。 */
+    @Volatile
+    private var currentApiIp: String? = null
+
     private val githubDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             if (hostname == "api.github.com") {
                 val ip = runCatching { NetworkConfig.apiIpCandidates().firstOrNull() }.getOrNull()
                 if (!ip.isNullOrBlank()) {
                     val parsed = runCatching { InetAddress.getByName(ip) }.getOrNull()
-                    if (parsed != null) return listOf(parsed)
+                    if (parsed != null) {
+                        currentApiIp = ip
+                        return listOf(parsed)
+                    }
                 }
+                currentApiIp = null
             }
             return Dns.SYSTEM.lookup(hostname)
         }
     }
 
+    /**
+     * 连接池卫生（借鉴 FastGithub v2.7.2）：
+     * 30 秒回收空闲连接、25 秒 HTTP/2 心跳，避免网络抖动后残留半开连接；
+     * 网络切换或测速刷新后调用 evictConnections() 主动丢弃旧连接。
+     */
     private val client = OkHttpClient.Builder()
         .dns(githubDns)
+        .connectionPool(ConnectionPool(5, 30, TimeUnit.SECONDS))
+        .pingInterval(25, TimeUnit.SECONDS)
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
         .callTimeout(50, TimeUnit.SECONDS)
         .build()
+
+    /** 丢弃连接池中的旧连接，让后续请求用新网络/新候选 IP 重新建连。 */
+    fun evictConnections() {
+        runCatching { client.connectionPool.evictAll() }
+    }
 
     private data class CacheEntry(val value: Any, val at: Long)
     private val cache = ConcurrentHashMap<String, CacheEntry>()
@@ -234,9 +255,13 @@ object GithubApi {
             } catch (e: IOException) {
                 routeHealth[routeKey(route)] = false
                 if (firstError == null) firstError = e
+                if (!isCanceled(e) && isDirectRoute(route)) {
+                    NetworkConfig.reportApiIpFailure(currentApiIp)
+                }
                 if (isConnectFailure(e)) noteRouteFailure(route, e)
                 continue
             }
+            if (isDirectRoute(route)) NetworkConfig.reportApiIpSuccess(currentApiIp)
             if (index < routes.lastIndex && shouldFailover(response.code)) {
                 routeHealth[routeKey(route)] = false
                 lastResponse?.close()
@@ -287,10 +312,14 @@ object GithubApi {
             try {
                 val response = client.newCall(request).execute()
                 routeHealth[routeKey(route)] = true
+                if (isDirectRoute(route)) NetworkConfig.reportApiIpSuccess(currentApiIp)
                 return response
             } catch (e: IOException) {
                 routeHealth[routeKey(route)] = false
                 if (firstError == null) firstError = e
+                if (!isCanceled(e) && isDirectRoute(route)) {
+                    NetworkConfig.reportApiIpFailure(currentApiIp)
+                }
                 if (isConnectFailure(e)) noteRouteFailure(route, e)
                 if (index < routes.lastIndex && isConnectFailure(e)) continue
                 break
