@@ -72,7 +72,18 @@ private fun XingbangApp() {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var selectedRepo by remember { mutableStateOf<Repo?>(null) }
     var homeCategory by rememberSaveable { mutableStateOf("all") }
-    var periodKey by rememberSaveable { mutableStateOf("weekly") }
+    // 首次打开默认新秀榜（与 Catalog.periods 首项一致）。
+    // 升级到五档榜单时强制一次该默认值，避免 rememberSaveable 恢复上版的「周榜」；
+    // 之后仍记住用户自己选的档位。
+    val uiPrefs = remember { context.getSharedPreferences("xingbang_ui", Context.MODE_PRIVATE) }
+    val firstNewPeriodLaunch = !uiPrefs.getBoolean("period_default_v31", false)
+    var periodKey by rememberSaveable { mutableStateOf(Catalog.periods.first().key) }
+    LaunchedEffect(Unit) {
+        if (firstNewPeriodLaunch) {
+            periodKey = Catalog.periods.first().key
+            uiPrefs.edit().putBoolean("period_default_v31", true).apply()
+        }
+    }
     var pendingDownload by remember { mutableStateOf<PendingDownload?>(null) }
 
     // 每次启动：测速结果在有效期内直接复用，过期或上次全失败才重新测速；
@@ -288,3 +299,5 @@ private fun startDownloadNow(context: Context, pending: PendingDownload) {
         ).show()
     }
 }
+
+

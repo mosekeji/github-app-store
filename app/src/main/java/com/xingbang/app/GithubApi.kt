@@ -320,11 +320,18 @@ object GithubApi {
         e is ConnectException || e is UnknownHostException || e is NoRouteToHostException || e is SSLException ||
             (e is SocketTimeoutException && (e.message?.contains("connect", ignoreCase = true) == true))
 
+    /** 附加 Authorization 前的第二道校验：只允许原始目标为 api.github.com 或自定义 API 主机。 */
+    private fun allowsAuth(targetUrl: String): Boolean {
+        val customHost = runCatching { customBase().toHttpUrlOrNull()?.host }.getOrNull()
+        return TrafficClassifier.allowsAuthorization(targetUrl, customHost)
+    }
+
     private fun newRequest(
         url: String,
         accept: String = "application/vnd.github+json",
         tokenOverride: String? = null,
-        headers: Map<String, String> = emptyMap()
+        headers: Map<String, String> = emptyMap(),
+        authTarget: String = url
     ): Request {
         val builder = Request.Builder()
             .url(url)
@@ -333,7 +340,7 @@ object GithubApi {
             .header("X-GitHub-Api-Version", "2022-11-28")
         headers.forEach { (k, v) -> builder.header(k, v) }
         val token = (tokenOverride ?: SettingsStore.githubToken).trim()
-        if (token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
+        if (token.isNotEmpty() && allowsAuth(authTarget)) builder.header("Authorization", "Bearer $token")
         return builder.build()
     }
 
@@ -351,7 +358,7 @@ object GithubApi {
             val finalUrl = route.resolve(url)
             val routeToken = if (route.sendToken) tokenOverride else ""
             val request = try {
-                newRequest(finalUrl, accept, routeToken, headers)
+                newRequest(finalUrl, accept, routeToken, headers, authTarget = url)
             } catch (e: IllegalArgumentException) {
                 throw ApiException(0, "请求地址无效：${e.message ?: finalUrl}")
             }
@@ -410,7 +417,7 @@ object GithubApi {
                     .header("Accept", "application/vnd.github+json")
                     .header("X-GitHub-Api-Version", "2022-11-28")
                     .method(method, payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                if (route.sendToken && token.isNotEmpty()) builder.header("Authorization", "Bearer $token")
+                if (route.sendToken && token.isNotEmpty() && allowsAuth(url)) builder.header("Authorization", "Bearer $token")
                 builder.build()
             } catch (e: IllegalArgumentException) {
                 throw ApiException(0, "请求地址无效：${e.message ?: finalUrl}")
@@ -471,11 +478,11 @@ object GithubApi {
         }
         val upstream = errorMessage(raw)
         val message = when {
-            code == 401 -> "GitHub 令牌无效或已过期（401），请在「我的」或「设置」中更新 Token。"
+            code == 401 -> "GitHub 令牌无效或已过期（401），请在「我的 → 账号设置」中更新 Token 或重新授权。"
             code == 403 || code == 429 -> when {
                 upstream.contains("rate limit", ignoreCase = true) || upstream.contains("abuse", ignoreCase = true) ||
                     upstream.contains("secondary rate", ignoreCase = true) ->
-                    "GitHub 接口已限流：可在「设置」里填写只读 Token 提高额度，或稍后再试。"
+                    "GitHub 接口已限流：可在「我的」登录账号或填写 Token 提高额度，或稍后再试。"
                 upstream.contains("not accessible", ignoreCase = true) || upstream.contains("must have", ignoreCase = true) ->
                     "令牌权限不足（403）：${upstream.ifBlank { "请为该令牌开启对应的仓库读写权限" }}"
                 else -> "GitHub 拒绝了请求（403）：${upstream.ifBlank { "请稍后重试" }}"
@@ -528,6 +535,12 @@ object GithubApi {
         return out
     }
 
+    /** 榜单 / 搜索每页条数：首屏 30 个，之后每次下拉刷新追加 30 个。 */
+    const val RANK_PAGE_SIZE = 30
+    /** GitHub Search 只返回前 1000 条结果，per_page=30 时最多 34 页（越界会 422，视为到底）。 */
+    const val RANK_MAX_PAGE = 34
+
+    /** 旧版整页 URL，仅用于读取升级前遗留的磁盘快照，不再发起请求。 */
     private fun searchUrl(query: String): String = apiUrl(
         "/search/repositories",
         "q" to query,
@@ -535,6 +548,16 @@ object GithubApi {
         "order" to "desc",
         "per_page" to "30",
         "page" to "1"
+    )
+
+    /** 每页 URL 不同，cachedJson 的 L1/L2 缓存、ETag / 304 与强制刷新天然按页生效。 */
+    private fun searchPageUrl(query: String, page: Int): String = apiUrl(
+        "/search/repositories",
+        "q" to query,
+        "sort" to "stars",
+        "order" to "desc",
+        "per_page" to RANK_PAGE_SIZE.toString(),
+        "page" to page.toString()
     )
 
     private fun parseSearchBody(body: String): List<Repo> {
@@ -546,56 +569,70 @@ object GithubApi {
         return parseRepos(root.optJSONArray("items"))
     }
 
-    private fun searchCached(query: String, force: Boolean): List<Repo> =
-        cachedJson(searchUrl(query), force) { parseSearchBody(it) }
+    private fun searchPage(query: String, page: Int, force: Boolean): List<Repo> =
+        cachedJson(searchPageUrl(query, page), force) { parseSearchBody(it) }
 
     private fun rankQueries(categorySlug: String, period: PeriodOption): Pair<String, String?> {
-        val since = LocalDate.now(ZoneOffset.UTC).minusDays(period.days.toLong()).toString()
+        val today = LocalDate.now(ZoneOffset.UTC)
+        val since = today.minusDays(period.days.toLong()).toString()
         val category = Catalog.categoryBySlug(categorySlug)
-        val primary = buildString {
-            if (category != null) append("topic:").append(category.topic).append(' ')
-            append("pushed:>=").append(since).append(' ')
-            append("stars:>=").append(period.minStars)
+        // 默认按「近期有推送」，新秀榜按「近一周新建」，历史总榜不加时间窗口；
+        // 查询串不同 → 缓存键天然分家。
+        val condition = when {
+            period.rookie -> "created:>=$since"
+            period.allTime -> null
+            else -> "pushed:>=$since"
         }
-        val fallback = if (category != null) "pushed:>=$since stars:>=${period.minStars}" else null
+        // 新秀榜再叠一层「近几天仍有推送」，滤掉建完就停更的空壳项目。
+        val active = if (period.rookie && period.activeDays > 0) {
+            "pushed:>=${today.minusDays(period.activeDays.toLong())}"
+        } else null
+        // 日 / 周 / 月统一 `stars:>=1000` 门槛，只靠时间窗口区分，不做体量分层。
+        val stars = "stars:>=${period.minStars}"
+        val tail = listOfNotNull(condition, active, stars).joinToString(" ")
+        val primary = if (category != null) "topic:${category.topic} $tail" else tail
+        val fallback = if (category != null) tail else null
         return primary to fallback
     }
 
-    /** 冷启动榜单：按“周期内仍有推送 + 总 Star”筛选排序，不等同于 Star 净增。 */
-    fun rankRepos(categorySlug: String, period: PeriodOption, force: Boolean = false): List<Repo> {
+    /** 榜单分页：日/周/月按同一规则“窗口内有推送 + 1000 Star 门槛”，新秀榜按“近一周新建且仍有推送”，总榜按全历史累计 Star，不等同于 Star 净增。 */
+    fun rankReposPage(categorySlug: String, period: PeriodOption, page: Int, force: Boolean = false): List<Repo> {
         val (primary, fallback) = rankQueries(categorySlug, period)
         return try {
-            searchCached(primary, force)
+            searchPage(primary, page, force)
         } catch (e: ApiException) {
             // 分类 Topic 结果不足时回退到全局榜单，避免空列表
-            if (fallback != null && e.status == 422) searchCached(fallback, force) else throw e
+            if (fallback != null && e.status == 422) searchPage(fallback, page, force) else throw e
         }
     }
 
-    fun searchRepos(keyword: String, force: Boolean = false): List<Repo> {
-        val q = keyword.trim()
-        return searchCached(q, force)
-    }
+    fun searchReposPage(keyword: String, page: Int, force: Boolean = false): List<Repo> =
+        searchPage(keyword.trim(), page, force)
 
-    /** 冷启动快照：只读磁盘缓存，不解网络；无缓存或已损坏返回 null。 */
-    fun rankReposSnapshot(categorySlug: String, period: PeriodOption): List<Repo>? {
+    /** 冷启动快照：只读磁盘缓存，不解网络；优先新分页缓存，再兼容旧版 30 条整页快照。 */
+    fun rankReposPageSnapshot(categorySlug: String, period: PeriodOption): List<Repo>? {
         val (primary, fallback) = rankQueries(categorySlug, period)
-        diskBody(searchUrl(primary))?.let { body ->
-            runCatching { parseSearchBody(body) }.getOrNull()?.let { return it }
-        }
-        if (fallback != null) {
-            diskBody(searchUrl(fallback))?.let { body ->
+        return searchPageSnapshot(primary, fallback)
+    }
+
+    fun searchReposPageSnapshot(keyword: String): List<Repo>? =
+        searchPageSnapshot(keyword.trim(), null)
+
+    private fun searchPageSnapshot(primary: String, fallback: String?): List<Repo>? {
+        if (primary.isEmpty()) return null
+        val queries = listOfNotNull(primary, fallback)
+        for (q in queries) {
+            diskBody(searchPageUrl(q, 1))?.let { body ->
                 runCatching { parseSearchBody(body) }.getOrNull()?.let { return it }
             }
         }
+        // 兼容升级前 per_page=30 的旧磁盘快照（与新版首屏 URL 一致时会被上面的分支命中）
+        for (q in queries) {
+            diskBody(searchUrl(q))?.let { body ->
+                runCatching { parseSearchBody(body) }.getOrNull()?.let { return it.take(RANK_PAGE_SIZE) }
+            }
+        }
         return null
-    }
-
-    fun searchReposSnapshot(keyword: String): List<Repo>? {
-        val q = keyword.trim()
-        if (q.isEmpty()) return null
-        val body = diskBody(searchUrl(q)) ?: return null
-        return runCatching { parseSearchBody(body) }.getOrNull()
     }
 
     fun getRepo(owner: String, name: String, force: Boolean = false): Repo =
@@ -614,7 +651,7 @@ object GithubApi {
         for (route in routes) {
             val finalUrl = route.resolve(url)
             val routeToken = if (route.sendToken) token else ""
-            val request = newRequest(finalUrl, tokenOverride = routeToken)
+            val request = newRequest(finalUrl, tokenOverride = routeToken, authTarget = url)
             val call = quickClient.newCall(request)
             val response = try {
                 call.execute()
@@ -677,7 +714,7 @@ object GithubApi {
         val token = SettingsStore.githubToken.trim()
         val routes = routesFor(url, hasToken = token.isNotEmpty(), write = false).take(2)
         for (route in routes) {
-            val request = newRequest(route.resolve(url), tokenOverride = if (route.sendToken) token else "")
+            val request = newRequest(route.resolve(url), tokenOverride = if (route.sendToken) token else "", authTarget = url)
             try {
                 quickClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) return@use

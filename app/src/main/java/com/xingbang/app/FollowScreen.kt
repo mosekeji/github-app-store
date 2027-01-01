@@ -216,7 +216,7 @@ fun FollowScreen(onOpenRepo: (Repo) -> Unit) {
                                             }
                                         }
                                         result.rateLimited || (result.quotaSkipped > 0 && result.failed == 0) ->
-                                            "接口额度不足，稍后再试；可在「设置」填写 Token 提高额度"
+                                            "接口额度不足，稍后再试；可在「我的」登录账号或填写 Token 提高额度"
                                         else -> "刷新失败，已保留本地记录"
                                     }
                                     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()

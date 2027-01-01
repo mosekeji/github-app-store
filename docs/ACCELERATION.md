@@ -1,6 +1,6 @@
 # GitHub 星榜 加速方案与开源借鉴
 
-> 对应版本：`0.12.4`（2026-12-31）
+> 对应版本：`0.13`（2027-01-02）
 >
 > 本文回答三个问题：星榜现在的加速体系是怎么组织的、哪些设计借鉴自开源项目、后续优化时应该去哪里继续看。具体实现细节与配置格式见 [TECHNICAL_DESIGN.md](./TECHNICAL_DESIGN.md) 第 6、7 章。
 
@@ -15,7 +15,7 @@
 | **不内嵌 VPN / 全局代理** | 不创建系统 VPN、不提供全局代理、不改系统 hosts 或 DNS、不安装用户证书 |
 | **不做系统级代理** | 所有选路、测速、失败切换都在 App 进程内完成；应用内 DNS 只影响本 App 的 OkHttp 连接 |
 | **只加速公开资源** | 下载与图片镜像只用于公开仓库 / Release / 头像 / README 图片；匿名请求不携带 Token |
-| **Token 默认不出公共线路** | 带 Token 的账号 / 私有接口默认只走直连或用户自定义 API 地址；`tokenViaMirror` 默认关闭且设置页明确提示风险 |
+| **Token 默认不出公共线路** | 带 Token 的账号 / 私有接口默认只走直连或用户自定义 API 地址；`tokenViaMirror` 默认关闭且设置页明确提示风险；附加 Authorization 前复核原始目标主机（仅 `api.github.com` 或自定义 API） |
 | **无自建后端** | 没有服务器、数据库或账号体系；`network-config.json` 是静态 JSON，托管在码云 / GitHub / jsDelivr，三处任一可读取即可 |
 
 第三方公益镜像只能看到请求 URL 与来源 IP，不保证可用性；App 对镜像始终保留「失败回退直连」与「连续失败冷却」两道保险。
@@ -40,12 +40,13 @@
 - **严格校验**：所有下载镜像、自定义地址、API 反代都必须 https、长度受限、不含账号密码、不是 GitHub 自身域名；模板最多一个占位符且在域名之后，套用示例链接后目标域名不能改变。`scenes` 只接受 `download` / `image`，缺省视为 `download`。
 - **池子合并**：远程配置 + 上次缓存 + 内置默认镜像合并去重，最多 16 个下载镜像、6 个 API 反代、16 个候选 IP；远程不可用时保留上次成功结果或内置兜底。
 - **测速样本配置化**：`probe` 只接受 github.com 域下 `.apk` / `.zip` 的 https 地址，另有多个内置兜底样本；某轮全部失败时轮换下一个样本再测一轮，消除固定样本失效导致的集体测速失败（`probeCandidatesInternal`）。自定义地址测试与 `canonicalAccel` 也复用该样本。
+- **延迟复测（bestOfTwo）**：首轮 2KB 探测保持全并发；对成功且延迟 ≥ 350ms 的前 8 个节点并发 4 复测一次（单次超时 3.5s，仍校验 ZIP 头），取两次较小值，抑制 TLS 握手与建连抖动，失败节点不重试。
 - **四路并发测速**：
   1. 下载镜像延迟：带 `Range: bytes=0-2047` 请求测速文件，要求 2xx、至少 2 字节且文件头为 ZIP（`PK`），拦截页 / 错误页直接判不可用；
   2. 下载镜像吞吐：对延迟前 4 名用 `Range: bytes=0-262143` 实测最多 256KB，计费网络或省流量模式跳过；
   3. API 匿名反代：请求 `{prefix}https://api.github.com/rate_limit`，要求 200 且响应含 `"rate"`；
   4. 候选 IP 与直连：候选 IP 以指定 IP 直连但主机名仍为 `api.github.com` 请求 `/meta`，要求含 GitHub meta 特征字段；再测 API 直连延迟。
-- **缓存与恢复**：全部可用缓存 6 小时、部分可用 15 分钟；切换 Wi-Fi / 移动网络后失效；网络失败或 TLS 握手失败会触发限频后台重测；全部失败时保留上次可用结果。手动「立即更新」与自动刷新并发时共享同一次刷新结果；四路探测各自异常兜底，失败原因写入 `lastError`，避免一条正则或解析异常让整个刷新失败。
+- **缓存与恢复**：全部可用缓存 6 小时、部分可用 15 分钟；切换 Wi-Fi / 移动网络后失效；网络失败或 TLS 握手失败会触发限频后台重测；全部失败时保留上次可用结果。手动「立即更新」与自动刷新并发时共享同一次刷新结果；四路探测各自异常兜底，失败原因写入 `lastError`，避免一条正则或解析异常让整个刷新失败；固定镜像被远程配置移除时提示一次并恢复自动选择（`remote_catalog` 对比，远程拉取失败不误报）。
 
 ### 2.2 API 选路（`GithubApi`）
 
@@ -87,6 +88,7 @@
 | **FastGithub**（原 `dotnetcore/FastGithub` v2.7.2；社区维护分支如 [`creazyboyone/FastGithub`](https://github.com/creazyboyone/FastGithub)） | GitHub 桌面加速工具，MIT | 候选节点 + 延迟探测 + 失败回退；解析结果测速 + 优选 IP；连接池卫生参数（30 秒空闲回收、25 秒 HTTP/2 心跳） | 只做 App 内选路，不做系统代理 / 证书；API 候选 IP 经 `/meta` 内容校验；IP 失败 30 秒标记 + 8 秒定向重测；多线路健康记忆与读写分离换线 |
 | **[setube/github-chinese](https://github.com/setube/github-chinese)**（v1.9.12 审查） | GitHub 网页中文化浏览器扩展，MIT | 加速源能力声明（`unsupportedHosts`）；多场景加速；严格模板校验；健康探测缓存与故障转移；图片加速兜底（并发 / 缓存 / 单图上限） | `scenes` + `skipHosts` 场景化选源；`accelUrlError` 统一校验并做等价去重；6 小时 / 15 分钟测速 TTL 与 30 分钟失败冷却；头像从"失败后重取"升级为直连 + 镜像并行竞速、独立冷却与内存 + 磁盘缓存；README 图片拦截已落地为 `shouldInterceptRequest` + 图片镜像竞速 |
 | **[hunshcn/gh-proxy](https://github.com/hunshcn/gh-proxy)** 及同类公益镜像 | GitHub 文件 / Release 加速反代，MIT | 多类镜像 URL 协议（前缀、`#release`、`#param`、`#noproto`、`{url}` 模板）；可配置镜像池与匿名 API 反代前缀的运营方式 | 只做协议兼容与池化管理，未复用代码；远程配置严格校验后热更新；失败冷却、手动固定、测速排序由星榜自行实现 |
+| **[komi-store/komi-store](https://github.com/komi-store/komi-store)**（2027-01 审查） | 跨平台应用商店（Android + 桌面，KMP，约 13.5 万行），MIT | 流量类型分类（`TrafficKind` / `MirrorRewriter.classify`）；镜像目录变更通知（`MirrorRemoved`）；延迟探测两次取最小（`bestOfTwo`）；凭证 Keystore 加密；README 公开 APK 签名指纹 | 未照搬其 KMP 分层与自建后端；落地 `TrafficClassifier` 统一下载 / 头像 / README / API 判定、`Authorization` 原始目标主机复核、`mirrorNotice` 提示、慢节点复测、`SecureStore` 加密 Token / API Key、README 签名指纹；Release 资产智能匹配列为后续（见第 5 节） |
 | **GitHub REST API / OkHttp / Android 平台规范** | 官方文档与平台能力 | 速率限制与条件请求规则；连接池、DNS 与请求取消；系统下载与 WebView 能力 | 已作为 ETag 磁盘缓存与 README 图片拦截的规范依据落地；下载续传仍见第 5 节 |
 
 ### 3.1 FastGithub：节点优选与回退思路
@@ -159,7 +161,7 @@
 
 ## 5. 后续优化升级：借鉴地图
 
-以下方向为已评估的升级参考；`0.12.4` 已落地 **ETag + 落盘缓存**、**README 图片拦截**、**PROBE 移出代码 + 兜底**、**Token 路由 host 白名单** 四项（对应实现见第 2 节与 [TECHNICAL_DESIGN.md](./TECHNICAL_DESIGN.md) 第 6 / 8 / 9 章），表中以「已落地」标注；其余方向升级时优先从列出的来源看最新实现，再决定落地方式。
+以下方向为已评估的升级参考；`0.12.4` 已落地 **ETag + 落盘缓存**、**README 图片拦截**、**PROBE 移出代码 + 兜底**、**Token 路由 host 白名单** 四项，`0.12.5` 借鉴 komi-store 落地 **URL 流量分类 + Token 目标主机复核**、**镜像目录变更通知**、**延迟探测两次取最小** 三项，（对应实现见第 2 节与 [TECHNICAL_DESIGN.md](./TECHNICAL_DESIGN.md) 第 6 / 8 / 9 章），表中以「已落地」标注；其余方向升级时优先从列出的来源看最新实现，再决定落地方式。
 
 | 方向 | 优先级 | 去哪借鉴 | 看什么 / 落地要点 |
 | --- | --- | --- | --- |
@@ -167,9 +169,13 @@
 | **README 图片走 `shouldInterceptRequest` + 镜像**（已落地） | P0 | Android `WebViewClient.shouldInterceptRequest` 文档；[github-chinese](https://github.com/setube/github-chinese) 的 `src/core/image-accelerate.ts`、`src/shared/accelerate.ts`；本项目 `Avatars.kt` | 只拦截白名单 GitHub 图片主机（`raw.githubusercontent.com`、`github.com/user-attachments/` 等），外部图床保持直连；直连 + 至多 2 个 `image` 镜像并行竞速，校验 `image/*` 与文件头、单图上限、并发限制、内存 + 磁盘缓存；失败返回 `null` 交回 WebView；不携带 Token。 |
 | **PROBE 移出代码 + 兜底**（已落地） | P1 | [github-chinese](https://github.com/setube/github-chinese) 的 `src/shared/source-health.ts`（探测缓存、并发合并）；本项目 `network-config.json` / `NetworkConfig.kt` | 把测速样本 URL 放进远程配置并保留编译期兜底；限制为 GitHub 域名、https、ZIP 文件头；某轮全部失败时切换兜底样本再测一轮；旧版本 App 忽略新字段。 |
 | **Token 路由 host 白名单**（已落地，开启后含账号接口与写操作的白名单线路） | P1 | GitHub Docs（API 凭据安全建议）；本项目 `GithubApi.routesFor` | 编译期固定允许携带 Token 的镜像主机，远程配置新增的镜像只能匿名使用；Token 经镜像只用于公开只读 GET，写请求与私有接口只走直连或用户自定义 API 地址；自定义 API 地址视为用户显式信任。 |
+| **URL 流量分类 + Token 目标主机复核**（已落地） | P1 | [komi-store](https://github.com/komi-store/komi-store) 的 `TrafficKind`、`MirrorRewriter.classify/shouldRewrite`；本项目 `TrafficKind.kt` | 按 URL 归类（release 资产 / raw / API / 附件 / 其他），下载、头像、README 图片、API 四处复用；只对 https 的 GitHub 主机做镜像重写；附加 `Authorization` 前复核原始目标主机仅限 `api.github.com` 或自定义 API，作为编译期白名单之外的第二道防线。 |
+| **镜像目录变更通知**（已落地） | P1 | komi-store 的 `MirrorRemoved`、`MirrorRepositoryImpl`（目录缓存 + 偏好比对） | 持久化上一轮远程目录 `remote_catalog`，固定镜像被移除时恢复自动选择并在设置页提示一次；仅远程拉取成功时判断，避免临时失败误报。 |
+| **延迟探测两次取最小**（已落地） | P2 | komi-store 的 `MirrorLatencyProbeImpl.bestOfTwo`（cold / warm 两次取最小） | 首轮保持全并发；仅对成功且 ≥ 350ms 的前 8 个节点并发 4 复测一次（单次 3.5s，仍校验 ZIP 头），取较小值；不做全量翻倍并发，避免拖慢刷新。 |
+| **Release 资产智能匹配（后续）** | P2 | komi-store 的 `AssetVariant` / `AssetOwnership` / `assetPlatformOf` / `newestReleasePerPlatform`、`tools/asset-replay/` 回放语料 | 解决 monorepo 多 App、同 tag 多架构包选错；同 tag `digest` 变化识别为新构建。需先攒真实仓库语料做回放测试，并保留现有「找 .apk + 平台标签」兜底。 |
 | **大文件断点续传 / 可选分段并发** | P2 | [aria2](https://github.com/aria2/aria2)（GPL-2.0，仅借鉴分块调度、控制文件与校验设计，不复制代码）；gh-proxy 系镜像的 Range 行为；Android `DownloadManager` / 前台服务 / MediaStore 文档 | 先实测镜像 `Accept-Ranges` 与 206 响应，未确认前不启用并发；优先实现大文件单流 `.part` 断点续传 + 跨镜像校验（长度 / ETag 一致才续传）；分段并发仅对 >20MB 可选开启、默认关闭；注意前台服务与 Android 14 `dataSync` 类型限制。 |
 | **产品向增强** | P3 | [github-chinese](https://github.com/setube/github-chinese) 最新版本 | 附件下载次数展示、许可证中文名映射、中文 README 优先、中英对照、更新时间分档着色、翻译术语表、列表触底自动加载、设置导入导出（默认排除 Token / API Key）。先做低风险静态映射与展示类改动。 |
-| **持续跟踪的仓库** | — | [FastGithub 社区分支](https://github.com/creazyboyone/FastGithub)（MIT）；[GitHub520](https://github.com/521xueweihan/GitHub520)；[hunshcn/gh-proxy](https://github.com/hunshcn/gh-proxy)；[setube/github-chinese](https://github.com/setube/github-chinese) | FastGithub 分支可看候选 IP 与探测策略；GitHub520 可看 IP / hosts 变化趋势（未声明许可证，仅作数据参考，不复制代码）；gh-proxy 的 issues 可看镜像协议变化与 Range 兼容问题；github-chinese 的 releases 可看新增加速与展示功能。 |
+| **持续跟踪的仓库** | — | [FastGithub 社区分支](https://github.com/creazyboyone/FastGithub)（MIT）；[GitHub520](https://github.com/521xueweihan/GitHub520)；[hunshcn/gh-proxy](https://github.com/hunshcn/gh-proxy)；[setube/github-chinese](https://github.com/setube/github-chinese)；[komi-store/komi-store](https://github.com/komi-store/komi-store) | FastGithub 分支可看候选 IP 与探测策略；GitHub520 可看 IP / hosts 变化趋势（未声明许可证，仅作数据参考，不复制代码）；gh-proxy 的 issues 可看镜像协议变化与 Range 兼容问题；github-chinese 的 releases 可看新增加速与展示功能；komi-store 的 releases 可看多 forge、资产匹配与凭证加密的新实现。 |
 
 **许可证提醒**：FastGithub、github-chinese、hunshcn/gh-proxy 均为 MIT，可借鉴实现并保留署名；GitHub520 未声明许可证，只作数据与思路参考；aria2 为 GPL-2.0，只借鉴设计思路，不将其代码并入本项目（项目为 MIT）。
 
@@ -182,7 +188,7 @@
 1. **镜像能力复测**：至少覆盖头像、README raw 图片、user-attachments 图片与 Range 偏移四项，结果记入表格；失效镜像从 `network-config.json` 移除或调整 `scenes` / `skipHosts`，并递增配置 `version`（旧 App 会忽略新字段）。
 2. **测速样本检查**：确认 `network-config.json` 的 `probe.url` 仍可访问且为有效 ZIP，并核对内置兜底样本至少 2 个可用；更换样本时递增配置 `version`。
 3. **上游规则检查**：查看 GitHub REST API 文档的速率限制与条件请求规则、GitHub Changelog 是否影响匿名配额或搜索限额。
-4. **安全复核**：确认 `tokenViaMirror` 默认仍为关闭、编译期 Token host 白名单未被扩大、远程配置中没有令牌 / 密钥、新增镜像未绕过模板校验与自身域名校验。
+4. **安全与签名复核**：确认 `tokenViaMirror` 默认仍为关闭、编译期 Token host 白名单未被扩大、远程配置中没有令牌 / 密钥、新增镜像未绕过模板校验与自身域名校验；核对 README「签名指纹」与 `apksigner verify --print-certs` 输出一致；确认 Token / 翻译 Key 在 SharedPreferences 中以 `enc:v1:` 开头（未因 Keystore 降级回退明文如需排查）。
 5. **文档同步**：加速策略、配置字段或镜像清单变化时，同时更新本文件、[TECHNICAL_DESIGN.md](./TECHNICAL_DESIGN.md) 第 6 / 7 章与 [README.md](../README.md) 的「网络与加速」摘要。
 
 参考复测命令（把主机替换为待测镜像）：
@@ -205,6 +211,7 @@ curl -sL -r 1000000-1001999 -o /dev/null -w '%{http_code} %header{content-range}
 
 - FastGithub（社区维护分支）：<https://github.com/creazyboyone/FastGithub>（原 `dotnetcore/FastGithub` v2.7.2 为后续关注来源，原仓库当前不可访问）
 - setube/github-chinese：<https://github.com/setube/github-chinese>
+- komi-store/komi-store：<https://github.com/komi-store/komi-store>
 - hunshcn/gh-proxy：<https://github.com/hunshcn/gh-proxy>
 - GitHub520：<https://github.com/521xueweihan/GitHub520>
 - aria2：<https://github.com/aria2/aria2>

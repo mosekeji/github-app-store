@@ -89,7 +89,15 @@ data class PeriodOption(
     val key: String,
     val label: String,
     val days: Int,
-    val minStars: Int
+    val minStars: Int,
+    /** 榜首（Top1）卡片的称号备注，与榜单口径对应据实填写。 */
+    val badge: String,
+    /** true 时按「近 days 天新建」而非「近 days 天有推送」筛选（新秀榜）。 */
+    val rookie: Boolean = false,
+    /** true 时不加任何时间窗口，按全历史累计 Star 排行（历史总榜）。 */
+    val allTime: Boolean = false,
+    /** 新秀榜额外要求「近 activeDays 天有推送」，滤掉建完即停更的空壳项目；0 表示不限制。 */
+    val activeDays: Int = 0
 )
 
 data class PendingDownload(
@@ -106,10 +114,19 @@ data class PendingDownload(
 )
 
 object Catalog {
+    // 排序是「累计总 Star」，时间窗口只做筛选。日 / 周 / 月三档规则完全一致
+    // （同一 1000 Star 门槛 + `pushed:>=<近 N 天>`），只差窗口长度，不做任何体量分层
+    // 之类的人为干预；因按累计总 Star 取头部，三档内容会自然重合，属据实结果。
+    // 顺序即 UI 展示顺序，首项也是首次打开的默认档位。
     val periods = listOf(
-        PeriodOption("daily", "日榜", 1, 300),
-        PeriodOption("weekly", "周榜", 7, 800),
-        PeriodOption("monthly", "月榜", 30, 2000)
+        // 新秀榜：近 7 天（最近一周）新建、近 3 天仍有推送，按总 Star 排序；
+        // 门槛放低让新项目进得来，活跃条件滤掉建完即停更的空壳项目。
+        PeriodOption("rookie", "新秀榜", 7, 50, "新秀之星", rookie = true, activeDays = 3),
+        PeriodOption("daily", "日榜", 1, 1000, "今日之星"),
+        PeriodOption("weekly", "周榜", 7, 1000, "本周之星"),
+        PeriodOption("monthly", "月榜", 30, 1000, "月度之星"),
+        // 历史总榜：不带时间窗口，全历史累计 Star 排行，包含已停更的经典项目。
+        PeriodOption("all", "总榜", 0, 10000, "星冠", allTime = true)
     )
 
     val categories = listOf(
@@ -134,5 +151,5 @@ object Catalog {
     )
 
     fun categoryBySlug(slug: String): Category? = categories.firstOrNull { it.slug == slug }
-    fun periodByKey(key: String): PeriodOption = periods.firstOrNull { it.key == key } ?: periods[1]
+    fun periodByKey(key: String): PeriodOption = periods.firstOrNull { it.key == key } ?: periods.first()
 }

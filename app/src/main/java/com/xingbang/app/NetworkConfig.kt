@@ -20,6 +20,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -55,6 +57,7 @@ object NetworkConfig {
     private const val KEY_NETWORK_TAG = "network_tag"
     private const val KEY_MIRROR_META = "mirror_meta"
     private const val KEY_PROBE_URL = "probe_url"
+    private const val KEY_REMOTE_CATALOG = "remote_catalog"
 
     /** 镜像能力场景：下载加速 / 图片（头像）加速；远程配置可为每个镜像单独声明。 */
     const val SCENE_DOWNLOAD = "download"
@@ -109,6 +112,12 @@ object NetworkConfig {
     private const val SPEED_MIN_BYTES = 64 * 1024
     private const val SPEED_MIN_MS = 250L
     private const val SPEED_MAX_MS = 2000L
+
+    /** 延迟复测：首轮偏慢的节点再测一次取较小值，抑制 TLS 握手 / 建连抖动造成的排序抖动。 */
+    private const val RETEST_MIN_MS = 350L
+    private const val RETEST_MAX = 8
+    private const val RETEST_CONCURRENCY = 4
+    private const val RETEST_TIMEOUT_MS = 3500L
 
     /** 同一镜像连续失败达到次数后冷却 30 分钟：排到候选末尾但不会彻底删除。 */
     private const val COOLDOWN_FAIL_THRESHOLD = 2
@@ -195,6 +204,8 @@ object NetworkConfig {
     )
 
     private var mirrorMeta: Map<String, MirrorMeta> = emptyMap()
+    /** 上一轮成功拉取的远程镜像目录（原始值），用于检测「固定镜像被远程配置移除」。 */
+    private var remoteCatalog: List<String> = emptyList()
     private val refreshLock = Any()
     private var refreshTask: CompletableDeferred<Boolean>? = null
 
@@ -226,6 +237,18 @@ object NetworkConfig {
         private set
     var lastError by mutableStateOf<String?>(null)
         private set
+
+    /**
+     * 镜像目录变更提示（一次性）：远程配置移除用户固定/常用的镜像时告知用户，
+     * 由用户手动关闭；仅在成功拉取远程配置并确认目录发生变化时产生，拉取失败不会误报。
+     */
+    var mirrorNotice by mutableStateOf<String?>(null)
+        private set
+
+    fun dismissMirrorNotice() {
+        mirrorNotice = null
+    }
+
     var mirrorHealth by mutableStateOf<Map<String, MirrorHealth>>(emptyMap())
         private set
 
@@ -266,6 +289,7 @@ object NetworkConfig {
         mirrorMeta = decodeMeta(prefs.getString(KEY_MIRROR_META, null))
         probeUrl = normalizeProbeUrl(prefs.getString(KEY_PROBE_URL, null)) ?: ""
         networkTag = prefs.getLong(KEY_NETWORK_TAG, 0L)
+        remoteCatalog = decodeList(prefs.getString(KEY_REMOTE_CATALOG, null))
         initialized = true
     }
 
@@ -628,7 +652,15 @@ object NetworkConfig {
                     networkTag = currentNetworkTag()
                     source = result.source
                     configVersion = result.version
+                    remoteCatalog = result.remoteCatalog
                     lastError = result.warning
+                    if (result.removedPinned != null) {
+                        // 固定镜像被远程配置移除：恢复自动选择并提示一次，避免用户以为线路无故失效。
+                        runCatching { SettingsStore.updatePinnedMirror("") }
+                        val host = result.removedPinned.substringBefore('#').toHttpUrlOrNull()?.host
+                            ?: result.removedPinned
+                        mirrorNotice = "固定的下载镜像 $host 已从远程配置移除，已恢复自动选择"
+                    }
                     persist()
                     // 测速结果变了，之前运行期记下的线路失败状态一并清零，让新排序生效。
                     runCatching { GithubApi.clearRouteHealth() }
@@ -669,7 +701,9 @@ object NetworkConfig {
         val version: Int,
         val warning: String?,
         val meta: Map<String, MirrorMeta> = emptyMap(),
-        val probeUrl: String = ""
+        val probeUrl: String = "",
+        val removedPinned: String? = null,
+        val remoteCatalog: List<String> = emptyList()
     )
 
     private data class ProbeBundle(
@@ -743,6 +777,16 @@ object NetworkConfig {
             apiOk == 0 && bundle.apiLatency < 0 -> "API 直连与所有加速线路均不可用，请检查网络或切换网络后重试"
             else -> null
         }
+        val nextRemote = remote?.mirrors.orEmpty()
+        val pinned = runCatching { SettingsStore.pinnedMirror }.getOrDefault("")
+        // 只有「成功拉取到非空远程目录」且「上一轮也有远程目录记录」时才判断移除，
+        // 避免远程配置源全部不可达（remote == null）时把临时失败误报为「镜像被移除」。
+        val removedPinned = if (
+            remote != null && nextRemote.isNotEmpty() && pinned.isNotBlank() &&
+            remoteCatalog.isNotEmpty() &&
+            remoteCatalog.any { catalogKey(it) == catalogKey(pinned) } &&
+            nextRemote.none { catalogKey(it) == catalogKey(pinned) }
+        ) pinned else null
         return RefreshResult(
             mirrors = baseList,
             probes = bundle.dl,
@@ -755,9 +799,14 @@ object NetworkConfig {
             version = remote?.version ?: configVersion,
             warning = warning,
             meta = baseList.associateWith { nextMeta[it] ?: defaultMeta(it) },
-            probeUrl = bundle.probeUrl
+            probeUrl = bundle.probeUrl,
+            removedPinned = removedPinned,
+            remoteCatalog = nextRemote
         )
     }
+
+    private fun catalogKey(value: String): String =
+        runCatching { DownloadStore.canonicalAccel(value) }.getOrElse { value.trim() }
 
     private fun fetchRemote(): RemoteConfig? = runBlocking(Dispatchers.IO) {
         coroutineScope {
@@ -892,10 +941,35 @@ object NetworkConfig {
 
     private fun probeMirrors(list: List<String>, probeUrl: String): List<MirrorProbe> = runBlocking {
         // 第一步：全部候选各读 2KB 测可达性与延迟，筛掉不可用节点。
-        val latency = coroutineScope {
+        val first = coroutineScope {
             list.map { prefix -> async(Dispatchers.IO) { probeOne(prefix, probeUrl) } }.awaitAll()
         }
-        // 第二步：只对延迟前几名测真实吞吐（计费网络/省流量模式跳过，省流量）。
+        // 第二步（借鉴 komi-store 的 bestOfTwo）：对首轮偏慢的节点复测一次取较小值。
+        // 首轮慢往往来自 TLS 握手 / 建连，复测复用连接后更接近真实延迟，减少排序抖动；
+        // 只复测成功且 >= RETEST_MIN_MS 的前 RETEST_MAX 个，并发上限 4、单次超时 3.5s，不拖慢整体刷新。
+        val slow = first.filter { it.ok && it.latencyMs >= RETEST_MIN_MS }
+            .sortedByDescending { it.latencyMs }
+            .take(RETEST_MAX)
+        val latency = if (slow.isEmpty()) first else {
+            val gate = Semaphore(RETEST_CONCURRENCY)
+            val again = coroutineScope {
+                slow.map { p ->
+                    async(Dispatchers.IO) {
+                        val retry = gate.withPermit { probeOne(p.prefix, probeUrl, RETEST_TIMEOUT_MS) }
+                        p.prefix to retry
+                    }
+                }.awaitAll().toMap()
+            }
+            first.map { p ->
+                val r = again[p.prefix]
+                if (r != null && r.ok && r.latencyMs >= 0 && r.latencyMs < p.latencyMs) {
+                    p.copy(latencyMs = r.latencyMs)
+                } else {
+                    p
+                }
+            }
+        }
+        // 第三步：只对延迟前几名测真实吞吐（计费网络/省流量模式跳过，省流量）。
         if (!allowSpeedTest()) return@runBlocking latency
         val top = latency.filter { it.ok }.sortedBy { it.latencyMs }.take(SPEED_CANDIDATES)
         if (top.isEmpty()) return@runBlocking latency
@@ -916,7 +990,7 @@ object NetworkConfig {
      * 这样返回 200 拦截页 / 错误页的镜像不会被误判为可用并排到最前。
      * 2KB 只反映可达性和延迟，吞吐由 [measureSpeed] 对前列候选另测。
      */
-    private fun probeOne(prefix: String, probeUrl: String): MirrorProbe {
+    private fun probeOne(prefix: String, probeUrl: String, timeoutMs: Long = 0L): MirrorProbe {
         val start = System.nanoTime()
         return try {
             val target = DownloadStore.buildAccelUrl(probeUrl, prefix)
@@ -925,7 +999,9 @@ object NetworkConfig {
                 .header("Range", "bytes=0-2047")
                 .header("User-Agent", UA)
                 .build()
-            probeClient.newCall(request).execute().use { response ->
+            val call = probeClient.newCall(request)
+            if (timeoutMs > 0) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
+            call.execute().use { response ->
                 val buf = ByteArray(2048)
                 var total = 0
                 response.body?.let { body ->
@@ -1135,6 +1211,10 @@ object NetworkConfig {
             .putString(KEY_MIRROR_META, encodeMeta(mirrorMeta))
             .putLong(KEY_NETWORK_TAG, networkTag)
             .putString(KEY_PROBE_URL, probeUrl)
+            .putString(
+                KEY_REMOTE_CATALOG,
+                JSONArray().apply { remoteCatalog.forEach { put(it) } }.toString()
+            )
             .apply()
     }
 

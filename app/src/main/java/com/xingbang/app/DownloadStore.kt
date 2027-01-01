@@ -210,6 +210,8 @@ object DownloadStore {
      * 用户自定义加速地址（若有）→ 自动更新的镜像（按测速延迟排序）→ GitHub 直连（永远保底）。
      */
     fun candidateUrls(original: String): List<String> {
+        // 只有 GitHub 自身的 https 地址才允许镜像重写，其它来源直接原样下载。
+        if (!TrafficClassifier.isMirrorableUrl(original)) return listOf(original)
         val out = ArrayList<String>()
         val custom = SettingsStore.downloadAccel.trim()
         if (custom.isNotEmpty() && isValidAccel(custom)) out.add(buildAccelUrl(original, custom))

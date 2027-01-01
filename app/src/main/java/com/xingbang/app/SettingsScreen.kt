@@ -83,7 +83,6 @@ fun SettingsScreen() {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var apiBase by remember { mutableStateOf(SettingsStore.apiBase) }
-    var token by remember { mutableStateOf(SettingsStore.githubToken) }
     var accel by remember { mutableStateOf(SettingsStore.downloadAccel) }
     var wifiOnly by remember { mutableStateOf(SettingsStore.wifiOnly) }
     var testState by remember { mutableStateOf<String?>(null) }
@@ -271,7 +270,7 @@ fun SettingsScreen() {
             tint = MaterialTheme.colorScheme.primary,
             iconBg = MaterialTheme.colorScheme.primaryContainer,
             title = "接口线路",
-            subtitle = "GitHub API · Token · 当前路由"
+            subtitle = "GitHub API · 当前路由（账号与令牌在「我的」）"
         )
         SettingsCard {
             val bestIp = NetworkConfig.apiIpRanked.filter { it.ok }.minByOrNull { it.latencyMs }
@@ -341,57 +340,11 @@ fun SettingsScreen() {
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp)
             )
-            Spacer(Modifier.height(8.dp))
-            AutoSave(token) {
-                val v = it.trim()
-                if (v != SettingsStore.githubToken) {
-                    SettingsStore.updateGithubToken(v)
-                    GithubApi.clearCache(clearDisk = true)
-                }
-            }
-            OutlinedTextField(
-                value = token,
-                onValueChange = { token = it },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("GitHub Token（可选）") },
-                supportingText = {
-                    Text("只读公开仓库权限即可；仅保存在本机。填写后接口额度提高到 5,000 次/小时、搜索 30 次/分钟。", fontSize = 11.sp)
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                visualTransformation = PasswordVisualTransformation()
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "直连失败时允许经加速线路转发 Token",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        "默认关闭更安全；开启后令牌会经白名单可信镜像（gh-proxy.org / gh-proxy.com）转发，包括账号接口与写操作；远程配置新增的镜像始终匿名，不会收到令牌。",
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Switch(
-                    checked = SettingsStore.tokenViaMirror,
-                    onCheckedChange = {
-                        SettingsStore.updateTokenViaMirror(it)
-                        GithubApi.clearCache()
-                    }
-                )
-            }
             NoteToggle(
-                summary = "匿名限额 60 次/小时，经常失败建议填写只读 Token",
-                detail = "匿名访问 GitHub 接口限额较低（60 次/小时、搜索 10 次/分钟），经常加载失败时建议填写只读 Token。\n" +
-                    "API 请求优先用测速选出的可用 IP 直连（只在本 App 内解析，不改系统 DNS、不装证书）；填写 Token 后，首页、搜索、README 等公开只读请求在直连失败时仍会自动切到匿名公共反代（不携带 Token）。\n" +
-                    "带 Token 的账号/管理请求优先直连或自定义 API 地址；默认不经过公共服务。直连失败时可手动开启「经加速线路转发 Token」，开启后所有带令牌请求（含「我的」账号接口、打星、建仓等写操作）仅限编译期白名单内的可信镜像，远程配置新增的镜像不会收到令牌。关闭时仅公开只读请求使用匿名线路。"
+                summary = "匿名限额 60 次/小时，登录 GitHub 账号可提高额度",
+                detail = "匿名访问 GitHub 接口限额较低（60 次/小时、搜索 10 次/分钟），经常加载失败时可到「我的」登录 GitHub 账号，额度提高到 5,000 次/小时、搜索 30 次/分钟。\n" +
+                    "账号登录、Token 填写、令牌转发开关全部集中在「我的 → 账号设置」，本页只保留接口地址与线路状态。\n" +
+                    "API 请求优先用测速选出的可用 IP 直连（只在本 App 内解析，不改系统 DNS、不装证书）；带 Token 的账号/管理请求优先直连或自定义 API 地址，默认不经过公共服务。直连失败时可在「我的」开启「经加速线路转发 Token」，开启后带令牌请求仅限编译期白名单内的可信镜像，远程配置新增的镜像不会收到令牌；关闭时仅公开只读请求使用匿名线路。"
             )
         }
 
@@ -496,6 +449,29 @@ fun SettingsScreen() {
                     color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.padding(top = 4.dp)
                 )
+            }
+            val notice = NetworkConfig.mirrorNotice
+            if (notice != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        notice,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { NetworkConfig.dismissMirrorNotice() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("知道了", fontSize = 11.sp)
+                    }
+                }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(vertical = 8.dp))
             val ranked = NetworkConfig.ranked

@@ -1,8 +1,20 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// 正式签名配置：优先 local.properties（已被 .gitignore 忽略），其次环境变量。
+// 密钥库与密码不要提交到仓库；未配置时回退 debug 签名并打印警告（仅限本地开发）。
+val signingProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
+}
+
+fun signingValue(key: String): String? =
+    (signingProps.getProperty(key) ?: System.getenv(key))?.trim()?.takeIf { it.isNotEmpty() }
 
 android {
     namespace = "com.xingbang.app"
@@ -12,8 +24,26 @@ android {
         applicationId = "com.xingbang.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "0.12.4"
+        versionCode = 32
+        versionName = "0.13"
+
+        // GitHub 账号登录（设备码流程）所需的 OAuth App Client ID。Client ID 不是密钥，
+        // 但必须与本 App 对应的 OAuth App 一致；可由 local.properties / 环境变量注入，
+        // 未注入时用户仍可在「我的 → 账号设置」里自行填写。
+        val oauthClientId = signingValue("XINGBANG_GITHUB_CLIENT_ID") ?: ""
+        buildConfigField("String", "GITHUB_CLIENT_ID", "\"$oauthClientId\"")
+    }
+
+    signingConfigs {
+        create("release") {
+            val storePath = signingValue("XINGBANG_STORE_FILE")
+            if (storePath != null) {
+                storeFile = rootProject.file(storePath)
+                storePassword = signingValue("XINGBANG_STORE_PASSWORD")
+                keyAlias = signingValue("XINGBANG_KEY_ALIAS")
+                keyPassword = signingValue("XINGBANG_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
@@ -24,8 +54,13 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            // 日常构建复用本机 debug 签名；正式发布请替换为自己的 keystore
-            signingConfig = signingConfigs.getByName("debug")
+            val hasReleaseSigning = signingValue("XINGBANG_STORE_FILE") != null
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                project.logger.warn("XINGBANG: 未配置正式签名（XINGBANG_STORE_FILE），release 包将使用 debug 签名，请勿用于正式发布")
+                signingConfigs.getByName("debug")
+            }
         }
     }
 

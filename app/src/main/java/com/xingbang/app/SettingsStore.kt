@@ -24,6 +24,8 @@ object SettingsStore {
     private const val KEY_PINNED_MIRROR = "pinned_mirror"
     private const val KEY_SKIPPED_UPDATE = "skipped_update_tag"
     private const val KEY_AVATAR_ACCEL = "avatar_accel"
+    private const val KEY_GITHUB_CLIENT_ID = "github_client_id"
+    private const val KEY_LOGIN_METHOD = "login_method"
 
     private lateinit var prefs: SharedPreferences
     private var initialized = false
@@ -71,11 +73,19 @@ object SettingsStore {
     var avatarAccel by mutableStateOf(true)
         private set
 
+    /** GitHub 账号登录（设备码流程）使用的 OAuth App Client ID；非密钥，用户可在「我的」里填写。 */
+    var githubClientId by mutableStateOf("")
+        private set
+
+    /** 当前登录方式：oauth（GitHub 账号授权）/ token（手动填写 PAT）。仅用于界面展示。 */
+    var loginMethod by mutableStateOf("token")
+        private set
+
     fun init(context: Context) {
         if (initialized) return
         prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         apiBase = prefs.getString(KEY_API_BASE, null)?.takeIf { it.isNotBlank() } ?: "https://api.github.com"
-        githubToken = prefs.getString(KEY_TOKEN, "") ?: ""
+        githubToken = readSecret(KEY_TOKEN)
         downloadAccel = prefs.getString(KEY_ACCEL, "") ?: ""
         wifiOnly = prefs.getBoolean(KEY_WIFI_ONLY, false)
         mirrorsEnabled = prefs.getBoolean(KEY_MIRRORS_ENABLED, true)
@@ -84,7 +94,7 @@ object SettingsStore {
         translateEngine = prefs.getString(KEY_TRANSLATE_ENGINE, "auto") ?: "auto"
         translateApiBase = prefs.getString(KEY_TRANSLATE_BASE, null)?.takeIf { it.isNotBlank() }
             ?: "https://api.siliconflow.cn/v1"
-        translateApiKey = prefs.getString(KEY_TRANSLATE_KEY, "") ?: ""
+        translateApiKey = readSecret(KEY_TRANSLATE_KEY)
         translateModel = prefs.getString(KEY_TRANSLATE_MODEL, null)?.takeIf { it.isNotBlank() }
             ?: "Qwen/Qwen2.5-7B-Instruct"
         tokenViaMirror = prefs.getBoolean(KEY_TOKEN_VIA_MIRROR, false)
@@ -92,6 +102,9 @@ object SettingsStore {
         pinnedMirror = prefs.getString(KEY_PINNED_MIRROR, "") ?: ""
         skippedUpdateTag = prefs.getString(KEY_SKIPPED_UPDATE, "") ?: ""
         avatarAccel = prefs.getBoolean(KEY_AVATAR_ACCEL, true)
+        githubClientId = prefs.getString(KEY_GITHUB_CLIENT_ID, "") ?: ""
+        loginMethod = prefs.getString(KEY_LOGIN_METHOD, null)
+            ?.takeIf { it == "oauth" || it == "token" } ?: "token"
         initialized = true
     }
 
@@ -117,7 +130,7 @@ object SettingsStore {
 
     fun updateTranslateApiKey(value: String) {
         translateApiKey = value
-        prefs.edit().putString(KEY_TRANSLATE_KEY, value).apply()
+        prefs.edit().putString(KEY_TRANSLATE_KEY, SecureStore.encrypt(value)).apply()
     }
 
     fun updateTranslateModel(value: String) {
@@ -142,7 +155,30 @@ object SettingsStore {
 
     fun updateGithubToken(value: String) {
         githubToken = value
-        prefs.edit().putString(KEY_TOKEN, value).apply()
+        prefs.edit().putString(KEY_TOKEN, SecureStore.encrypt(value)).apply()
+    }
+
+    fun updateGithubClientId(value: String) {
+        githubClientId = value.trim()
+        prefs.edit().putString(KEY_GITHUB_CLIENT_ID, githubClientId).apply()
+    }
+
+    fun updateLoginMethod(value: String) {
+        loginMethod = if (value == "oauth") "oauth" else "token"
+        prefs.edit().putString(KEY_LOGIN_METHOD, loginMethod).apply()
+    }
+
+    /**
+     * 读取敏感配置：密文自动解密；旧版本遗留的明文在首次读取时加密回写（迁移）。
+     * 解密失败（例如密钥库被重置）返回空串，让用户重新填写，避免拿乱码去请求。
+     */
+    private fun readSecret(key: String): String {
+        val raw = prefs.getString(key, "") ?: ""
+        if (raw.isEmpty()) return ""
+        if (SecureStore.isEncrypted(raw)) return SecureStore.decrypt(raw).orEmpty()
+        val enc = SecureStore.encrypt(raw)
+        if (enc != raw) prefs.edit().putString(key, enc).apply()
+        return raw
     }
 
     fun updateDownloadAccel(value: String) {

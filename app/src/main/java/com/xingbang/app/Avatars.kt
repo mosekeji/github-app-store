@@ -164,7 +164,7 @@ internal object AvatarLoader {
         val out = ArrayList<Candidate>()
         out.add(Candidate(direct))
         val accelEnabled = runCatching { SettingsStore.avatarAccel && SettingsStore.mirrorsEnabled }.getOrDefault(false)
-        if (!accelEnabled) return out
+        if (!accelEnabled || !TrafficClassifier.isMirrorableUrl(direct)) return out
         val now = System.currentTimeMillis()
         val mirrors = runCatching {
             NetworkConfig.imageMirrors(direct)
@@ -290,12 +290,10 @@ internal object AvatarLoader {
 
     /** GitHub 头像支持 s 参数缩放，直接要小图，省流量也省内存。 */
     private fun buildUrl(raw: String): String {
-        val parsed = raw.trim().toHttpUrlOrNull() ?: return raw.trim()
-        return if (parsed.host.endsWith("githubusercontent.com")) {
-            parsed.newBuilder().setQueryParameter("s", TARGET_PX.toString()).build().toString()
-        } else {
-            raw.trim()
-        }
+        val trimmed = raw.trim()
+        if (!TrafficClassifier.isAvatarUrl(trimmed)) return trimmed
+        val parsed = trimmed.toHttpUrlOrNull() ?: return trimmed
+        return parsed.newBuilder().setQueryParameter("s", TARGET_PX.toString()).build().toString()
     }
 
     private fun decode(bytes: ByteArray, targetPx: Int): Bitmap? {

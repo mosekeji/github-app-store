@@ -4,7 +4,9 @@
 
 ![星榜 · GitHub 应用商店 宣传海报](./docs/poster.png)
 
-GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是热门项目排行榜，顶部标签按分类筛选，打开项目直接看 README，并在应用内选择 Release 文件下载。
+GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是 **新秀 / 日 / 周 / 月 / 总（历史总榜）五档热门项目排行榜**，顶部标签按分类筛选，打开项目直接看 README，并在应用内选择 Release 文件下载。
+
+当前版本 **v0.13**（2027-01-02）。Kotlin + Jetpack Compose（Material 3），minSdk 26；正式签名发布，Token 与翻译密钥经 Android Keystore 加密落盘；支持 GitHub 设备码登录与 Token 登录、ETag 条件缓存、下载 / 头像 / README 图片的多线路竞速、关注列表与内置版本更新检查。
 
 > 本项目是非官方客户端，与 GitHub, Inc. 无任何关联。
 
@@ -12,9 +14,20 @@ GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是热
 - 码云镜像：<https://gitee.com/mstf/github-app-store>
 - 安装包下载：见下方「下载」
 
+## 界面预览
+
+<table>
+<tr>
+<td align="center"><img src="./docs/screenshots/01-home.png" width="200" alt="榜单首页"><br>榜单首页 · 五档周期与榜首称号</td>
+<td align="center"><img src="./docs/screenshots/03-detail.png" width="200" alt="项目详情"><br>项目详情 · README 与 Release</td>
+<td align="center"><img src="./docs/screenshots/05-me.png" width="200" alt="我的"><br>我的 · 账号与仓库管理</td>
+<td align="center"><img src="./docs/screenshots/08-follow-list.png" width="200" alt="关注列表"><br>关注 · 按更新时间倒序</td>
+</tr>
+</table>
+
 ## 功能
 
-- **热门榜单**：日 / 周 / 月榜切换，支持搜索项目，支持下拉刷新
+- **热门榜单**：新秀 / 日 / 周 / 月 / 总（历史总榜）五档周期，首次打开默认新秀榜；榜首称号按档位据实标注（新秀之星 / 今日之星 / 本周之星 / 月度之星 / 星冠）；日 / 周 / 月规则一致、只差时间窗口，支持搜索项目；**首屏请求 30 个**，滚到底自动追加下一批 30 个（下拉刷新同样可追加），也可点底部按钮手动加载；按页缓存、失败可重试，到底提示「已显示全部 N 个项目」
 - **分类筛选**：18 个编辑分类，首页顶部分类标签按 topic 筛选榜单
 - **项目详情**：顶部一键「下载 Release」，右上角支持「分享项目」与「在浏览器打开」；正文渲染 README（徽章、图片、代码块），支持下拉刷新
 - **项目图标**：列表与详情优先显示项目所属账号的 GitHub 头像；直连与支持图片的镜像并行竞速（不携带 Token），全部失败时回退为项目首字母或汉字
@@ -23,15 +36,27 @@ GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是热
 - **项目分享**：详情页顶部「分享项目」调起系统分享，分享内容包含项目名称、仓库地址与项目描述（无描述时省略该行）
 - **Release 版本与更新日志**：下载弹层按版本堆叠成卡片，默认展开最新版本的更新日志，点软件名可展开 / 收起各版本日志；只有点右侧独立的「下载」按钮才会下载，文件带平台标签与推荐标记
 - **下载管理**：进度、速度、取消、断点续传；失败自动切换下一条加速线路；完成后保存到系统下载目录 `Download/星榜/<owner>/<repo>/<tag>/<file>`，带 `digest` 的 Release 资产下载完成后按 SHA-256 校验并显示结果
-- **自动加速线路**：每次启动拉取远程 `network-config.json` 并测速，先用 2KB 探测延迟并校验返回文件头必须是 ZIP（拦截页 / 错误页不会被排到最前），再对前 4 名用 Range 实测 256KB 吞吐；镜像按 `scenes` 声明支持下载 / 头像，失败自动回退、连续失败 2 次冷却 30 分钟，可手动固定镜像，直连永远保底；测速样本由远程配置 `probe` 指定，并内置多个兜底样本轮换，避免单个样本失效导致集体测速失败
+- **自动加速线路**：每次启动拉取远程 `network-config.json` 并测速，先用 2KB 探测延迟并校验返回文件头必须是 ZIP（拦截页 / 错误页不会被排到最前），再对前 4 名用 Range 实测 256KB 吞吐；镜像按 `scenes` 声明支持下载 / 头像，失败自动回退、连续失败 2 次冷却 30 分钟，可手动固定镜像，直连永远保底；测速样本由远程配置 `probe` 指定，并内置多个兜底样本轮换，避免单个样本失效导致集体测速失败；对首轮延迟偏慢（≥ 350ms）的节点复测一次取较小值，抑制 TLS 握手抖动；远程配置移除你固定的镜像时在设置页提示一次并恢复自动选择
 - **连接与恢复**：`api.github.com` 直连失败时把当前 IP 记 30 秒失败并只重测 API IP 候选（8 秒节流），下一个请求直接换候选；OkHttp 连接池 30 秒回收空闲连接、25 秒 HTTP/2 心跳，切换 Wi-Fi / 移动网络后主动丢弃旧连接
 - **API 加速与缓存**：启动时测速 `api.github.com` 候选 IP 与匿名 API 反代，直连不通时自动切换；公开只读结果落盘缓存并用 ETag / Last-Modified 条件请求，304 复用正文、断网或限流时回退旧数据，改善冷启动与匿名配额；填写 Token 后公开只读请求仍保留匿名反代兜底。带 Token 的请求默认走直连或自定义 API 地址，手动开启「经加速线路转发 Token」后仅走编译期白名单内的可信镜像（`gh-proxy.org` / `gh-proxy.com`），远程配置新增的镜像始终只能匿名使用
 - **README 图片加速**：WebView 通过 `shouldInterceptRequest` 拦截 GitHub 图片主机（`raw.githubusercontent.com`、`github.com/user-attachments/`、`user-images.githubusercontent.com`），直连与至多两个支持图片的镜像并行竞速，校验图片文件头并做内存 + 磁盘缓存；不命中或全部失败时回退原链接，不携带 Token
 - **项目汉化**：自动检测项目语言，非中文项目的 README 与描述翻译为中文（保留 Markdown 结构、代码块与链接）；打开详情先显示原文，译文分批并行翻译完成后自动替换，可在设置中关闭
 - **下载加速**：直连、第三方镜像、自定义加速代理地址（可单独设置并测试，优先级最高）
-- **我的**：Token 登录 GitHub，查看账号信息，管理自己的仓库（新建、修改、删除、Star、发布 Release）
-- **设置**：顶部锚点标签可跳转到「接口线路 / 下载线路 / 项目汉化 / 存储与下载 / 关于」；分组标题加粗加大并配图标，长说明折叠为「展开」；下载镜像列表默认折叠，点右侧按钮展开；翻译引擎选中「自定义 API」时才显示接口地址、Key 与模型配置
+- **我的**：支持「GitHub 账号登录」（OAuth 设备码授权）与 Personal Access Token 两种方式，查看账号信息，管理自己的仓库（新建、修改、删除、Star、发布 Release）；令牌经 Android Keystore 加密后保存在本机。账号、Token 填写、令牌转发开关与 OAuth Client ID 全部集中在「我的 → 账号设置」
+- **设置**：顶部锚点标签可跳转到「接口线路 / 下载线路 / 项目汉化 / 存储与下载 / 关于」；分组标题加粗加大并配图标，长说明折叠为「展开」；下载镜像列表默认折叠，点右侧按钮展开；翻译引擎选中「自定义 API」时才显示接口地址、Key 与模型配置。**设置页不保留任何 GitHub Token / 账号相关选项**
 - **版本更新**：每次启动检查新版本并弹窗提示，安装包走内置下载器；「设置 → 关于 → 版本」可手动检查，更新源支持码云（默认）与 GitHub；选 GitHub 时并行竞速官方接口与可信 API 反代，主源不可用时自动回退并在结果中注明原因
+
+## 榜单口径
+
+| 榜单 | 时间窗口 | 查询条件 | 榜首称号 | 说明 |
+| --- | --- | --- | --- | --- |
+| 新秀榜（默认） | 7 天（最近一周） | `created:>=<近 7 天> pushed:>=<近 3 天> stars:>=50` | 新秀之星 | 一周内新建且近期仍有推送，按总 Star 排行 |
+| 日榜 | 1 天 | `pushed:>=<近 1 天> stars:>=1000` | 今日之星 | 近一天有推送的项目 |
+| 周榜 | 7 天 | `pushed:>=<近 7 天> stars:>=1000` | 本周之星 | 近一周有推送的项目 |
+| 月榜 | 30 天 | `pushed:>=<近 30 天> stars:>=1000` | 月度之星 | 近一个月有推送的项目 |
+| 总榜 | 全历史（无时间窗口） | `stars:>=10000` | 星冠 | 全历史累计 Star 排行，包含已停更的经典项目 |
+
+选中分类时会在 `q` 前加 `topic:<分类 topic>`。GitHub Search 的排序只有 `sort=stars`（累计总 Star），**不支持“窗口内 Star 增量”排序**；时间窗口只做筛选。**日 / 周 / 月三档规则完全一致**：同一 `stars:>=1000` 门槛 + `pushed:>=<近 N 天>`，只有窗口长度不同，不做体量分层之类的人为干预。因此按累计总 Star 取头部时三档内容会自然重合，这是规则下的据实结果，不是数据取错；新秀榜用 `created:` 并叠加活跃条件，总榜用 `allTime` 去掉时间窗口，各自独立。`PeriodOption.rookie` 决定用 `created:` 还是 `pushed:`，`activeDays` 给新秀榜叠加活跃条件，`allTime` 表示不加时间窗口，`badge` 是榜首称号备注。五档查询串不同，`cachedJson` 的按页缓存与 ETag / 304 天然分家，切换周期会重置到第 1 页；GitHub Search 只返回前 1000 条结果，因此追加并非真无限（每页 30 条最多 34 页）。所有榜单都不等同于 Star 净增榜，做增量榜需自建快照差分或 GraphQL 星标时间线。
 
 ## 技术方案
 
@@ -44,7 +69,7 @@ GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是热
 - Kotlin + Jetpack Compose（Material 3）
 - minSdk 26 / targetSdk 35
 - OkHttp 4.12、SwipeRefreshLayout
-- 本地 `SharedPreferences` 保存设置、下载记录与网络测速结果
+- 本地 `SharedPreferences` 保存设置、下载记录与网络测速结果；GitHub Token 与翻译 API Key 经 Android Keystore 的 AES-256-GCM 加密后存储（旧版明文首次读取时自动迁移）
 - README 使用内置 `marked` + `DOMPurify` 在 WebView 中安全渲染
 
 ## 构建
@@ -58,13 +83,46 @@ GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是热
 
 产物位置：`app/build/outputs/apk/`。
 
-> 当前 Release 使用 debug 签名，正式发布前请替换为自己的 keystore。
+> 发布包使用项目正式签名：`app/build.gradle.kts` 从 `local.properties`（已被忽略）或环境变量 `XINGBANG_STORE_FILE` / `XINGBANG_STORE_PASSWORD` / `XINGBANG_KEY_ALIAS` / `XINGBANG_KEY_PASSWORD` 读取 keystore 配置，未配置时回退 debug 签名并打印警告。
+>
+> 0.12.5 起签名由 debug 切换为正式证书（v0.13 沿用同一证书），已安装 0.12.4 及更早版本的设备需先卸载再安装（关注列表可先在旧版导出、装新版后导入）。
+
+### 签名指纹
+
+发布包 APK 签名证书 SHA-256（用于核对任意渠道下载的安装包是否官方构建）：
+
+```
+23:A5:F3:82:CD:52:78:AE:70:95:8D:6C:D3:54:FA:FB:0D:F4:01:7D:44:3E:97:F3:44:30:2A:8A:E3:5B:41:98
+```
+
+核对方式：`apksigner verify --print-certs 星榜.apk`，指纹不一致的安装包请勿安装。
+
+## GitHub 账号登录
+
+「我的」页提供 **GitHub 账号登录**，采用 GitHub 官方为无 Client Secret 的原生应用推荐的 OAuth 2.0 Device Flow（设备码流程），不自建后端、不内置密钥：
+
+1. App 用 OAuth App 的 Client ID 向 `https://github.com/login/device/code` 申请一次性设备码；
+2. 界面显示 8 位授权码，用户点「打开授权页面」到 `https://github.com/login/device` 输入并授权（可复制授权码）；
+3. App 按 GitHub 指定的 interval 轮询 `https://github.com/login/oauth/access_token`，拿到 `access_token` 后先请求 `/user` 验证，再经 `SecureStore` 加密落盘。之后所有请求继续走 `GithubApi` 的选路、Token host 白名单与缓存逻辑，与手动 Token 登录完全一致。
+
+授权端点只直连 `github.com`，**不经过任何加速镜像、自定义 API 地址或反代**，也不携带本机已保存的令牌；请求参数只有 `client_id` / `device_code` / `grant_type`，申请 scope 为 `repo read:user delete_repo`，对应仓库读写、账号资料与删除仓库能力。
+
+**Client ID 配置**：设备码流程需要一个 OAuth App 的 Client ID（不是密钥）。可在 GitHub → Settings → Developer settings → OAuth Apps 新建应用，**并在该应用的设置里开启「Device Flow」**（不开启会返回授权失败），复制 Client ID 填入「我的 → 账号设置 → OAuth Client ID」；设备码流程不需要 Client Secret，回调地址可任意填。也可在构建时通过 `local.properties` 或环境变量 `XINGBANG_GITHUB_CLIENT_ID` 注入到 `BuildConfig.GITHUB_CLIENT_ID`。未配置时点登录会自动展开账号设置并提示填写。
+
+| 好处 | 代价 / 风险 |
+| --- | --- |
+| 不用手工创建、复制、粘贴 Token，在网页端点几下即可完成授权 | 必须自建并配置一个 OAuth App 的 Client ID，否则账号登录不可用 |
+| 权限按 scope 申请、GitHub 页面可单独撤销该应用授权，权限边界比经典 PAT 的 `repo` 全量授权更清晰 | `github.com/login/device` 与授权轮询直连官方域名，国内网络不通时该方式会失败（Token 登录仍可用） |
+| 令牌由 GitHub 颁发，可随授权自动失效；仍复用本机 Keystore 加密存储 | 授权过程多一次网页跳转与约 5 秒一次的轮询，比粘贴 Token 慢 |
+| 登录后可提高接口额度、启用打星与仓库管理；Token 相关配置集中在「我的」，设置页更干净 | 设备码有约 15 分钟有效期，期间需保持 App 在前台或后台未被回收 |
+| 不需要 Client Secret、不需要回调服务器，开源客户端不会泄露应用密钥 | OAuth token 与 PAT 一样是 bearer 凭据，若用户额外开启「经加速线路转发 Token」，仍受该开关的隐私风险约束 |
 
 ## 网络与加速
 
-- **API 线路自动切换**：App 启动时在本地测速 `api.github.com` 的候选 IP（只改本 App 的解析结果，不修改系统 DNS、不安装证书）与匿名 API 反代。请求按「自定义 API 地址 → 直连（优选 IP）→ 匿名公共反代」依次尝试，连不上或遇到限流/5xx 自动换下一条。**填写 Token 后**：公开只读接口（首页、搜索、README、Release 列表）仍会使用匿名反代兜底，不会因直连失败导致整个应用报错；账号/私有仓库等带 Token 的请求默认只走直连或自定义 API 地址，只有开启「经加速线路转发 Token」后才会经公共反代转发，且仅限编译期白名单内的可信镜像（`gh-proxy.org` / `gh-proxy.com`），远程热更新新增的镜像始终匿名使用（令牌可能被线路方看到，请自行评估风险，可在设置中关闭）。公开只读响应另有 ETag / Last-Modified 落盘缓存：命中 304 复用正文，断网、限流或 5xx 时回退未过期的旧数据。
-- 元数据默认直连 GitHub API，也可在「设置」中填写 GitHub Token 提升配额，或填写兼容 GitHub REST 的 API 反代地址。
+- **API 线路自动切换**：App 启动时在本地测速 `api.github.com` 的候选 IP（只改本 App 的解析结果，不修改系统 DNS、不安装证书）与匿名 API 反代。请求按「自定义 API 地址 → 直连（优选 IP）→ 匿名公共反代」依次尝试，连不上或遇到限流/5xx 自动换下一条。**填写 Token 后**：公开只读接口（首页、搜索、README、Release 列表）仍会使用匿名反代兜底，不会因直连失败导致整个应用报错；账号/私有仓库等带 Token 的请求默认只走直连或自定义 API 地址，只有开启「经加速线路转发 Token」后才会经公共反代转发，且仅限编译期白名单内的可信镜像（`gh-proxy.org` / `gh-proxy.com`），远程热更新新增的镜像始终匿名使用（令牌可能被线路方看到，请自行评估风险，可在「我的 → 账号设置」中关闭）。公开只读响应另有 ETag / Last-Modified 落盘缓存：命中 304 复用正文，断网、限流或 5xx 时回退未过期的旧数据。
+- 元数据默认直连 GitHub API；可在「我的」登录 GitHub 账号或填写 Token 提升配额，自定义 API 反代地址与线路状态仍留在「设置 → 接口线路」。
 - **自动线路**：App 每次启动并发拉取仓库根目录的 [`network-config.json`](./network-config.json)（码云 → GitHub → jsDelivr，任一可用即可），校验后逐个用小文件探测延迟并排序；远程配置可随时热更新，无需发版。配置支持 `scenes`（`download` / `image`）声明镜像能力、`skipHosts` 声明不转发的目标主机；下载镜像、自定义地址与 API 反代都必须通过严格校验（仅 `https://`、不含账号密码、非 GitHub 自身域名、模板最多一个占位符且不改变目标域名）。`probe` 字段可热更新测速样本（必须是 github.com 域下 `.apk` / `.zip` 的 https 地址），App 另内置多个兜底样本，某轮全部失败时自动轮换下一个样本重测，消除固定样本失效导致的集体测速失败。
+- **流量分类**：下载、头像、README 图片与 API 请求统一经 `TrafficClassifier` 归类（release 资产 / raw 文件 / API / 附件 / 其他）；只对 https 的 GitHub 主机做镜像重写，非 GitHub 地址一律直连；带 Token 的请求在附加 `Authorization` 前还会核对原始目标主机必须是 `api.github.com` 或自定义 API 地址。
 - **下载选路顺序**：自定义加速地址 → 测速最快的公共镜像（仅声明支持下载场景）→ … → GitHub 直连。某条线路失败时，下载任务自动切到下一条重新入队。
 - **头像加速**：头像直连与至多两个声明支持 `image` 的镜像并行竞速，先返回有效图片者胜出，其余请求立即取消；网络并发上限 4、单张上限 5MB、单镜像失败冷却 10 分钟且不影响其下载用途，可在设置中关闭。
 - **README 图片拦截**：WebView 通过 `shouldInterceptRequest` 拦截 GitHub 图片主机，直连与至多两个 `image` 场景镜像并行竞速，校验图片文件头、单张 5MB，并有内存 8MB / 磁盘 150 张（20MB）缓存；未命中或全部失败时回退原链接，不携带 Token。
@@ -75,8 +133,12 @@ GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是热
 
 ## 下载
 
-- GitHub Releases：<https://github.com/mosekeji/github-app-store/releases>
-- 码云发行版：<https://gitee.com/mstf/github-app-store/releases>
+当前正式版 **v0.13**（`versionCode 32`，约 1.7 MB）：
+
+- GitHub Releases：<https://github.com/mosekeji/github-app-store/releases/tag/v0.13>（`xingbang-v0.13.apk`）
+- 码云发行版：<https://gitee.com/mstf/github-app-store/releases/tag/v0.13>（`GitHub星榜-v0.13.apk`）
+
+App 内置更新检查默认走码云、可切换 GitHub，发现新版本会弹窗引导经内置下载器安装。安装包一律使用上面的正式证书签名，核对指纹见「签名指纹」。
 
 ## 许可证
 

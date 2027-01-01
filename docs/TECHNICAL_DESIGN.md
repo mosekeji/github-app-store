@@ -1,6 +1,6 @@
 # GitHub 星榜 技术方案
 
-> **文档约定**：本文档描述 App 当前版本（`0.12.4`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
+> **文档约定**：本文档描述 App 当前版本（`0.13`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
 >
 > 文中原理示意图位于 `docs/tech/`，界面截图为真实界面（预置演示数据）位于 `docs/screenshots/`。
 
@@ -8,7 +8,7 @@
 
 ## 1. 产品定位与设计边界
 
-**GitHub 星榜**是一个应用商店式的 Android GitHub 客户端：首页以榜单发现热门项目，按分类浏览，进入详情直接阅读 README，并可在应用内浏览 Release 资产、选择文件下载；同时支持项目汉化、项目打星、本地项目关注、项目分享、Token 登录后的仓库管理，以及应用自身的版本更新检查。
+**GitHub 星榜**是一个应用商店式的 Android GitHub 客户端：首页以榜单发现热门项目，按分类浏览，进入详情直接阅读 README，并可在应用内浏览 Release 资产、选择文件下载；同时支持项目汉化、项目打星、本地项目关注、项目分享、GitHub 账号登录（设备码授权 / Token）后的仓库管理，以及应用自身的版本更新检查。
 
 ### 1.1 三条边界
 
@@ -22,7 +22,7 @@
 
 1. **可用性优先**：API 直连不通时自动切换公共匿名反代，Release 下载失败时自动切换镜像，更新检查主源失败时自动切换备选源；任何加速故障都不应让基础功能完全不可用。
 2. **原文先行**：详情页先渲染 README 原文，译文在后台并行生成后整体替换，首屏不被翻译阻塞。
-3. **请权限最小化**：Token、翻译 Key 只存本机 `SharedPreferences`；不采集、不上传任何用户数据。
+3. **请权限最小化**：Token、翻译 Key 经 Android Keystore 的 AES-256-GCM 加密后存本机 `SharedPreferences`（`SecureStore`）；不采集、不上传任何用户数据。
 4. **写操作保守重试**：只读 GET 可在限流 / 5xx 时换线重试；写操作仅在连接尚未建立的阶段换线，避免重复创建或重复提交。
 5. **失败可解释**：网络错误文案附带已尝试的线路；界面保留重试入口，不出现无响应白屏。
 
@@ -75,22 +75,26 @@
 
 ### 3.1 榜单首页
 
-- **周期切换**：日榜 / 周榜 / 月榜，对应 `Catalog.periods`：
+- **周期切换**：新秀榜 / 日榜 / 周榜 / 月榜 / 总榜五档并排，对应 `Catalog.periods`（`PeriodSelector` 占满标题右侧剩余宽度后 5 项等分，字号 11sp）；顺序即 UI 顺序，**首项也是首次打开的默认档位**。从旧版升级时用 `xingbang_ui` 的一次性标记强制一次默认值，之后仍用 `rememberSaveable` 记住用户选择：
 
-  | key | 标签 | `days`（最近推送窗口） | `minStars` |
-  | --- | --- | --- | --- |
-  | `daily` | 日榜 | 1 | 300 |
-  | `weekly` | 周榜（默认） | 7 | 800 |
-  | `monthly` | 月榜 | 30 | 2000 |
+  | key | 标签 | `days`（时间窗口） | `minStars` | `badge`（榜首称号） | `rookie` | `allTime` | `activeDays` |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | `rookie` | 新秀榜（默认） | 7 | 50 | 新秀之星 | **true** | false | **3** |
+  | `daily` | 日榜 | 1 | 1000 | 今日之星 | false | false | 0 |
+  | `weekly` | 周榜 | 7 | 1000 | 本周之星 | false | false | 0 |
+  | `monthly` | 月榜 | 30 | 1000 | 月度之星 | false | false | 0 |
+  | `all` | 总榜 | 0（不参与） | 10000 | 星冠 | false | **true** | 0 |
 
-- **榜单查询**：`GithubApi.rankRepos(categorySlug, period)` 调用 `/search/repositories`，查询条件为 `topic:<分类 topic> pushed:>=<since> stars:>=<minStars>`，排序 `sort=stars&order=desc`，`per_page=30&page=1`。周榜/月榜反映“窗口内仍有推送且总 Star 达标”的项目，不等同于 Star 净增排行。
+- **榜单口径**：`PeriodOption.rookie` 决定 `GithubApi.rankQueries(categorySlug, period)` 拼 `created:>=<近 7 天>`（新秀榜，最近一周新建）还是 `pushed:>=<近 N 天>`（日/周/月，窗口内有推送）；`activeDays` 给新秀榜再叠一层 `pushed:>=<近 3 天>`，滤掉建完即停更的空壳项目（实测候选 1756 → 1586，Top5 不变）；`allTime` 为真时不加任何时间窗口（历史总榜，只留 `stars:>=10000`）；`badge` 是榜首卡片的称号备注，按档位据实填写。**日 / 周 / 月三档规则完全一致**：同一 `stars:>=1000` 门槛 + `pushed:>=<近 N 天>`，只有窗口长度不同，不做体量分层之类的人为干预。GitHub Search 只有 `sort=stars`（累计总 Star），**无窗口内 Star 增量排序**，时间窗口仅作筛选，所以按累计总 Star 取头部时三档内容会自然重合（用户实测「周榜和月榜内容一致」）——这是规则下的据实结果，不是数据取错，不需要额外干预；总榜无时间窗口约 5959 条，含已停更的经典项目。查询串不同 → 按页缓存与 ETag / 304 天然分家，切换周期会重置到第 1 页。
+- **榜单查询**：`GithubApi.rankReposPage(categorySlug, period, page)` 调用 `/search/repositories`，排序 `sort=stars&order=desc`，`per_page=30&page=<page>`。按“窗口内有推送/新建 + 统一 Star 门槛”或全历史累计 Star 排序，不等同于 Star 净增排行。
 - **分类联动**：选中分类后 `categorySlug` 非 `all`，索引 `Catalog.categoryBySlug` 得到 topic 并拼入查询；分类 Topic 返回 `422` 时回退到不带 topic 的全局榜单，避免出现空列表。
-- **搜索**：顶部输入框回车触发 `GithubApi.searchRepos(keyword)`，直接把关键词作为 `q` 查询 `/search/repositories`，同样按 Star 降序取前 30 条；空关键词不发起请求。
-- **刷新**：下拉刷新（`SwipeRefreshLayout`）会把 `force = true` 传给缓存读取，强制绕过 5 分钟内存缓存重新请求。
-- **列表项**：名次徽标（前 3 名高亮）、项目头像、`owner/name`（已关注项目在名称右侧显示蓝色书签角标）、描述（开启“列表描述翻译”时异步显示中文描述）、语言色点、Star 数与 Fork 数。
+- **搜索**：顶部输入框回车触发 `GithubApi.searchReposPage(keyword, page)`，直接把关键词作为 `q` 查询 `/search/repositories`，同样按 Star 降序、每页 30 条；空关键词不发起请求。
+- **刷新**：`PullToRefreshBox` 的下拉手势（`isRefreshing = loadingMore`，`onRefresh` 递增 `loadRequest`）与**滚动到底自动追加**共同触发下一批；已经到底时下拉退化为刷新首屏。注意 PTR 手势只在列表位于顶部时生效，列表底部继续下滑靠 `shouldLoadMore` 自动追加，这保证了「30 个之后继续下拉」无需手动点击。标题栏右侧的刷新按钮仍是「刷新首屏」：`GithubApi.clearCache()` + `reloadTick++`，把 `force = true` 传给缓存读取并重置到第 1 页，该按钮在追加请求进行中被禁用，避免两个状态机写回冲突。
+- **分页（每批 30 个）**：`GithubApi.RANK_PAGE_SIZE = 30`、`RANK_MAX_PAGE = 34`（Search 的 1000 条上限），`searchPageUrl` 把 `per_page=30&page=N` 拼进 URL，因此 `cachedJson` 的 L1 内存缓存、L2 磁盘缓存与 ETag / 304 自动按页生效。`HomeScreen` 维护 `page`（已加载页数）、`hasMore`、`loadingMore`、`moreError` 与 `loadRequest` 令牌：`derivedStateOf` 监听 `LazyListState`，滚到末尾前 3 项且非加载中时自动递增令牌（**下滑自动加载**），下拉刷新与底部「下滑自动加载 · 点此立即加载下一页 30 个」按钮也会递增，由独立的 `LaunchedEffect(loadRequest)` 请求下一页。布尔值翻转一次才发一次令牌，配合 `loadingMore` 守卫不会连发。追加时按 `repo.id` 去重（防止排序漂移导致 `LazyColumn` key 冲突），`batch.size < 30`、`422` 或到达 `RANK_MAX_PAGE` 时置 `hasMore = false`。加载中提示「下一页 30 个内容正在加载」，失败显示「重试」按钮；切换分类 / 周期 / 搜索词重置到第 1 页并 `scrollToItem(0)`。冷启动快照 `rankReposPageSnapshot` 优先读第 1 页新缓存，并兼容升级前 `per_page=30` 的旧磁盘快照。
+- **列表项**：名次徽标（前 3 名高亮）、项目头像、`owner/name`（榜首在名称右侧显示 `badge` 称号备注，如「新秀之星」「星冠」；已关注项目再显示蓝色书签角标）、描述（开启“列表描述翻译”时异步显示中文描述）、语言色点、Star 数与 Fork 数。搜索结果不传 `rank`，因此不显示称号。
 - **头像加载**：内存 LruCache + 磁盘缓存（`filesDir/avatars`，SHA-1 命名，最多 400 张）+ 失败短缓存（3 分钟）+ 同 URL 并发合并；直连与至多 2 个声明支持图片场景的镜像**并行竞速**（网络并发上限 4，单张上限 5MB，12 秒总超时），先返回有效图片者胜出，其余请求立即取消；镜像失败单独冷却 10 分钟，不影响其下载用途；只接受 JPEG / PNG / GIF / WebP / BMP 文件头，拒绝 HTML 拦截页。
 - **长按关注**：`RepoCard` 使用 `combinedClickable`，长按触觉反馈并弹出 `DropdownMenu`，仅一项：未关注显示「关注项目」，已关注显示「取消关注」；操作后 Toast 反馈“已关注 / 已取消关注 {fullName}”。单击仍然进入详情。
-- **首页入口**：周期条（日榜 / 周榜 / 月榜）占满整行，不再放关注按钮；关注列表已移至底部第二个 Tab「关注」。
+- **首页入口**：单行「排行榜」标题 + 五档周期条（新秀榜 / 日榜 / 周榜 / 月榜 / 总榜，占满剩余宽度后等分），下方一行口径说明按档位据实填写（新秀榜「近 7 天新建」、总榜「全历史累计 Star」、其余「{档位名} · 近 N 天有推送」，均附「按总 Star 排序」）；关注列表已移至底部第二个 Tab「关注」。分类标签行在其下。
 - **状态文案**：首次加载显示骨架/加载态；空结果提示“没有搜索到相关项目”；出错显示错误信息与“重试”按钮。
 
 ### 3.2 分类标签与关注页
@@ -209,8 +213,10 @@
 
 ### 3.6 我的（账号与仓库管理）
 
-- **未登录**：显示 Token 输入区（`Personal Access Token` 输入框，占位 `github_pat_… 或 ghp_…`，带“粘贴”按钮）与“登录”按钮。登录时先调用 `GithubApi.getViewer(tokenOverride)` 验证身份，成功后才写入 `SettingsStore.githubToken`，Toast “登录成功”；失败显示服务端错误。
-- **已登录**：展示头像、昵称 / login、简介、公开仓库数、关注 / 粉丝数，提供“退出”按钮（清空 Token 并提示“已退出 GitHub 账号”）。
+- **两种登录方式**：主入口「使用 GitHub 账号登录」走 OAuth Device Flow（`GithubLogin.kt`）；「改用 Personal Access Token 登录」展开 `TokenInputCard`（密码样式输入框，占位 `github_pat_… 或 ghp_…`，带“粘贴”按钮）。两者写入前都先调用 `GithubApi.getViewer(tokenOverride)` 验证身份，成功后才写入 `SettingsStore.githubToken`，并记录 `loginMethod`（`oauth` / `token`）、清空 API 内存与磁盘缓存；失败显示中文错误。
+- **设备码流程**：`GithubLogin.requestDeviceCode(clientId)` 向 `https://github.com/login/device/code` 申请 `device_code` / `user_code` / `verification_uri` / `expires_in` / `interval`；`DeviceLoginDialog` 显示 8 位授权码（可复制）并调起系统浏览器打开授权页；`awaitAccessToken` 按 interval 轮询 `https://github.com/login/oauth/access_token`，处理 `authorization_pending` / `slow_down` / `expired_token` / `access_denied` 与网络抖动（连续 3 次失败才报错），协程取消即中止轮询。授权端点用独立 OkHttpClient 直连 `github.com`，不经过加速镜像、不携带已保存的令牌。
+- **账号设置面板**：标题栏齿轮按钮打开 `AccountSettingsSheet`，集中放置登录方式状态、Token 更换 / 填写、“直连失败时允许经加速线路转发 Token”开关、OAuth Client ID（未配置时自动展开并高亮）、退出登录。设置页不保留任何 Token / 账号相关入口。
+- **已登录**：展示头像、昵称 / login、登录方式（GitHub 账号授权登录 / Token 登录）、简介、公开仓库数、关注 / 粉丝数，提供“退出”按钮（清空 Token 并提示“已退出 GitHub 账号”）。
 - **我的仓库**：分页加载 `getMyRepos(page, 30)`（`/user/repos?affiliation=owner&visibility=all&sort=updated&direction=desc`），支持加载更多：
   - 每个仓库卡片显示头像、全名、描述、语言、Star、私有/归档标记；点击进入详情；
   - **Star**：对自己的仓库可直接打星 / 取消；
@@ -224,12 +230,11 @@
 
 设置页按五个分区纵向排列，顶部有一行锚点标签（接口线路 / 下载线路 / 项目汉化 / 存储与下载 / 关于），点击平滑滚动到对应分区，滚动时根据位置高亮当前分区；锚点下方是「运行状态」总览卡，汇总接口线路、下载镜像可用数量与上次测速时间，并带「重新测速」入口。输入框均为 450ms 防抖保存（离开页面时也会落盘），自定义 API 地址与下载加速地址在保存前校验是否为合法 `https://` 地址，非法时标红且不保存。每个分区标题由 28dp 图标块、15.5sp / 800 字重 / 字距 0.7 的主标题与 10.5sp 副标题组成；卡片内用左侧绿色竖条子标题再分层；大段说明折叠为一行「说明」行，点击展开 / 收起。
 
-1. **接口线路**（副标题「GitHub API · Token · 当前路由」）
+1. **接口线路**（副标题「GitHub API · 当前路由（账号与令牌在「我的」）」）
    - “当前线路”三条：API 直连（系统 DNS）、API 优选 IP 直连、匿名 API 反代，显示延迟或“不可用”。
    - “自定义 API 地址”：留空使用 `https://api.github.com`，可填兼容 GitHub REST 的反代地址；修改即时生效并按新地址重建候选线路。
-   - “GitHub Token（可选）”：密码样式输入框，仅保存在本机；说明匿名限额（60 次/小时、搜索 10 次/分钟）与 Token 配额（5,000 次/小时、搜索 30 次/分钟）。
-   - “直连失败时允许经加速线路转发 Token”开关：**默认关闭**（隐私优先）。关闭时带 Token 的请求只在直连 / 自定义 API 地址上执行，不经公共反代转发；需要时可在设置页手动开启。切换时清空 API 内存缓存。
-   - 说明折叠：匿名限额、应用内 DNS 与 Token 反代规则。
+   - 本分区不再包含 Token / 账号相关选项：登录、Token 填写、令牌转发开关、OAuth Client ID 全部在「我的 → 账号设置」。
+   - 说明折叠：匿名限额与登录入口、应用内 DNS 与 Token 反代规则，并指向「我的」账号设置。
 2. **下载线路**（副标题「下载镜像 · 测速 · 自定义代理」）
    - “自动选择加速线路”开关（`mirrorsEnabled`）；下方状态行显示「N/M 条可用 · MM-dd HH:mm 更新 · 来源 xxx」与“立即更新”按钮（手动触发 `NetworkConfig.refresh(context, manual = true)`，与进行中的刷新自动合并）。
    - “头像经加速线路加载”开关（`avatarAccel`，默认开启）：头像直连与支持图片的镜像并行竞速。
@@ -243,7 +248,7 @@
    - “仅 Wi-Fi 下载”开关（`wifiOnly`）：开启后 `DownloadManager.Request.setAllowedOverMetered(false)`；
    - “保存位置”：`Download/星榜`。
 5. **关于**（副标题「版本 · 更新源与免责声明」）
-   - 版本行显示 `版本名 · GitHub 星榜`（如 `0.12.4 · GitHub 星榜`）；
+   - 版本行显示 `版本名 · GitHub 星榜`（如 `0.13 · GitHub 星榜`）；
    - “检查更新”行：展示 `UpdateManager.lastCheckMessage`（失败为红色），检查中显示进度圈；点击执行 `UpdateManager.check(manual = true)`；
    - “更新源” chips：**码云（推荐，默认）** / GitHub，切换后写入 `SettingsStore.updateSource` 并清空旧检查结果；选 GitHub 时并行竞速官方接口与可信 API 反代，主源不可用时自动回退并注明原因；
    - 说明折叠：更新包下载方式与免责声明。
@@ -305,7 +310,9 @@ app/src/main/
 | 键 | 字段 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `api_base` | `apiBase` | `https://api.github.com` | 自定义 API 地址 |
-| `github_token` | `githubToken` | `""` | GitHub Personal Access Token |
+| `github_token` | `githubToken` | `""` | GitHub 访问令牌（手动 PAT 或 OAuth 授权颁发的 token） |
+| `github_client_id` | `githubClientId` | `""` | 设备码流程使用的 OAuth App Client ID（非密钥，可界面填写） |
+| `login_method` | `loginMethod` | `"token"` | 当前登录方式：`oauth` / `token`，仅用于界面展示 |
 | `download_accel` | `downloadAccel` | `""` | 自定义下载加速地址 / 模板 |
 | `wifi_only` | `wifiOnly` | `false` | 仅 Wi-Fi 下载 |
 | `mirrors_enabled` | `mirrorsEnabled` | `true` | 是否使用公共下载镜像 |
@@ -320,7 +327,7 @@ app/src/main/
 | `pinned_mirror` | `pinnedMirror` | `""` | 手动固定的下载镜像前缀；为空时自动选最快 |
 | `avatar_accel` | `avatarAccel` | `true` | 头像经声明支持图片的镜像并行竞速加载（不携带 Token） |
 
-所有字段通过对应 `updateXxx()` 方法同步更新内存状态并 `apply()` 落盘；对 `update_source`、`updateSource` 做白名单校验，非法值回退到 `gitee`。
+所有字段通过对应 `updateXxx()` 方法同步更新内存状态并 `apply()` 落盘；对 `update_source`、`updateSource` 做白名单校验，非法值回退到 `gitee`。其中 `github_token` 与 `translate_api_key` 落盘前由 `SecureStore`（`SecureStore.kt`）用 Android Keystore 的 AES-256-GCM 密钥加密，格式 `enc:v1:<base64(iv)>:<base64(ciphertext+tag)>`，读取时自动解密；旧版本留下的明文在首次读取时加密回写迁移。Keystore 不可用时降级为明文保存，解密失败返回空串让用户重填，保证任何设备上登录态可用。
 
 ### 5.2 其它本地数据
 
@@ -328,7 +335,7 @@ app/src/main/
 | --- | --- | --- |
 | 下载任务 | `xingbang_downloads` / `tasks` | 任务 JSON 数组（`id`、`owner`、`repo`、`tag`、`fileName`、`size`、`url`、`sha256`、`relativePath`、`createdAt`、`candidates`、`attempt`） |
 | 项目关注 | `xingbang_follows` / `items` | `Repo` 快照 JSON 数组（按最近更新时间倒序，最多 200 条；字段同 `Repo`，缺失字段回退默认值，无法解析的记录忽略） |
-| 网络测速结果 | `NetworkConfig` 内部 SharedPreferences（含 `mirror_meta` 与 `probe`） | 镜像列表与排序、镜像吞吐 `spd`、镜像失败计数与冷却时间、镜像能力元数据（场景 scenes 与跳过主机 skipHosts）、API 反代列表与排序、候选 IP 与排序、API 延迟、更新时间、来源、配置版本、网络标识（切换 Wi-Fi / 移动网络后缓存失效）；API IP 请求期失败标记只存内存 30 秒，不持久化 |
+| 网络测速结果 | `NetworkConfig` 内部 SharedPreferences（含 `mirror_meta`、`probe` 与 `remote_catalog`） | 镜像列表与排序、镜像吞吐 `spd`、镜像失败计数与冷却时间、镜像能力元数据（场景 scenes 与跳过主机 skipHosts）、API 反代列表与排序、候选 IP 与排序、API 延迟、更新时间、来源、配置版本、网络标识（切换 Wi-Fi / 移动网络后缓存失效）；远程镜像目录 `remote_catalog`（用于检测固定镜像被远程移除）；API IP 请求期失败标记只存内存 30 秒，不持久化 |
 | 翻译缓存 | 内存 `LinkedHashMap`（LRU 1200 条）+ `filesDir/translate_cache/`（SHA-1 文件名，最多 900 个） | 文本 → 译文 |
 | API 响应缓存 | 进程内存 + `filesDir/api_cache/` | 榜单、搜索、README 等；内存 TTL 5 分钟，磁盘 7 天 / 120 条 / 12MB，条件请求 304 复用正文 |
 | 下载文件 | `Download/星榜/<owner>/<repo>/<tag>/<fileName>` | 公共下载目录 |
@@ -431,12 +438,20 @@ app/src/main/
 
 客户端超时：远程配置请求 connect 3s / read 4s / call 5s；探测客户端 connect 4s / read 5s / call 7s；单个探测失败不会阻塞整体刷新。`doRefresh` 的四路探测各自 `runCatching` 兜底，任何一路意外异常不会让「立即更新」整体失败；`refresh()` 会把具体异常原因带到 `lastError`，便于定位。
 
+**URL 流量分类**：`TrafficClassifier`（`TrafficKind.kt`）把 URL 归为 `RELEASE_ASSET` / `RAW_FILE` / `API` / `USER_ATTACHMENT` / `WEB` / `OTHER`，供下载候选（`DownloadStore.candidateUrls`）、头像（`AvatarLoader.buildCandidates`）、README 图片（`ReadmeImageLoader.matches`）与 API 令牌校验复用；只对 https 的 GitHub 主机做镜像重写，非 GitHub 地址一律直连。规则与既有判断等价，仅做归类与白名单校验，不改变选路顺序。
+
+**延迟复测**：首轮 2KB 探测保持全并发；对首轮成功且延迟 ≥ 350ms 的前 8 个节点并发 4 复测一次（单次超时 3.5s，仍校验 ZIP 头），取两次较小值以抑制 TLS 握手 / 建连抖动；失败节点不重试。
+
+**镜像目录变更通知**：持久化上一轮成功拉取的远程镜像目录 `remote_catalog`；刷新后若用户固定的镜像原本在远程目录、现在不在其中，则自动恢复自动选择并在设置页提示一次（`mirrorNotice`，可关闭）；远程配置拉取失败（`remote == null`）时不做判断，避免把临时失败误报为镜像被移除。
+
 ### 6.4 Token 处理与安全
 
-- Token 只保存在本机 `SharedPreferences`，不写入日志、不上传到除 GitHub 之外的任何服务（除用户主动开启的 Token 转发线路）。
+- Token 经 Android Keystore 的 AES-256-GCM 加密后保存在本机 `SharedPreferences`（`SecureStore`，格式 `enc:v1:<iv>:<ciphertext>`，旧版明文首次读取时迁移）；不写入日志、不上传到除 GitHub 之外的任何服务（除用户主动开启的 Token 转发线路）。
 - 带 Token 的公开只读请求（如首页、搜索、README）：仍可作为匿名请求走公共反代（反代线路 `sendToken = false`），避免直连失败时整个应用不可用。
-- 带 Token 的账号 / 私有请求：默认只走直连与自定义 API；`tokenViaMirror` 默认关闭；手动开启后若直连不通会改走公共反代，**但仅限编译期 host 白名单**（`gh-proxy.org` / `gh-proxy.com`），远程热更新新增的镜像不会收到令牌，设置页明确告知“令牌可能被线路方看到”。关闭时不生成 Token 反代线路。
+- 带 Token 的账号 / 私有请求：默认只走直连与自定义 API；`tokenViaMirror` 默认关闭；手动开启后若直连不通会改走公共反代，**但仅限编译期 host 白名单**（`gh-proxy.org` / `gh-proxy.com`），远程热更新新增的镜像不会收到令牌，「我的 → 账号设置」明确告知“令牌可能被线路方看到”。关闭时不生成 Token 反代线路。
 - 匿名只读反代不会携带 Authorization 头；代码中通过 `Route.sendToken` 在构造请求时决定是否附加 Token，匿名线路强制使用空 Token。
+- **附加 Authorization 前复核目标**：`GithubApi` 在写入 `Authorization` 前用 `TrafficClassifier.allowsAuthorization` 核对**原始目标地址**（而不是镜像重写后的地址），仅允许 `api.github.com` 或用户自定义 API 主机；与编译期镜像白名单叠加形成第二道防线。
+- **设备码授权链路**：`GithubLogin` 只与 `github.com/login/device/code`、`github.com/login/oauth/access_token` 通信，参数仅 `client_id` / `device_code` / `grant_type`，不带本机已保存的 Token、不走 `NetworkConfig` 选出的任何镜像或自定义 API；scope 为 `repo read:user delete_repo`。Client ID 来自 `BuildConfig.GITHUB_CLIENT_ID`（构建期由 `XINGBANG_GITHUB_CLIENT_ID` 注入）或用户在「我的 → 账号设置」填写的值，二者皆空时登录入口会引导去配置；对应 OAuth App 必须在 GitHub 设置中启用「Device Flow」，否则 `unsupported_grant_type` / `incorrect_client_credentials` 会转为中文提示。拿到的 `access_token` 与手动 PAT 走同一套加密存储与选路 / 白名单逻辑。
 - 代码中不硬编码任何令牌或密钥（发布、测试所用凭据均来自本地临时文件，不进入仓库）。
 
 ### 6.5 错误映射
@@ -445,8 +460,8 @@ app/src/main/
 
 | 状态码 | 文案 |
 | --- | --- |
-| 401 | GitHub 令牌无效或已过期（401），请在「我的」或「设置」中更新 Token。 |
-| 403 / 429（限流 / abuse） | GitHub 接口已限流：可在「设置」里填写只读 Token 提高额度，或稍后再试。 |
+| 401 | GitHub 令牌无效或已过期（401），请在「我的 → 账号设置」中更新 Token 或重新授权。 |
+| 403 / 429（限流 / abuse） | GitHub 接口已限流：可在「我的」登录账号或填写 Token 提高额度，或稍后再试。 |
 | 403（权限不足） | 令牌权限不足（403）：{服务端信息或提示开启仓库读写权限} |
 | 403（其它） | GitHub 拒绝了请求（403）：{服务端信息或“请稍后重试”} |
 | 404 | 仓库或资源不存在，或当前令牌无权访问（404） |
@@ -664,7 +679,7 @@ app/src/main/
 1. 修改 `app/build.gradle.kts` 中的 `versionCode`（递增）与 `versionName`；
 2. 同步更新本文档中受影响的章节、`docs/ACCELERATION.md` 与 `README.md`（**直接改写正文，不追加更新日志式条目**），如有网络配置变化同步提交 `network-config.json`（含 `version` 与 `probe` 样本）；
 3. `./gradlew assembleRelease` 生成 APK；
-4. 提交并推送代码，打同名标签（如 `v0.10.0`）到 GitHub 与码云；
+4. 提交并推送代码，打同名标签（当前为 `v0.13`）到 GitHub 与码云；
 5. 在两个平台创建同名 Release：GitHub 上传 `xingbang-v{版本}.apk`，码云上传 `GitHub星榜-v{版本}.apk`，填写更新说明；
 6. 下载两处附件并校验 SHA-256 与本地 APK 一致；
 7. 旧版本 App 启动检查或手动检查即可发现新版本，弹窗引导用户经内置下载器更新。
@@ -696,7 +711,7 @@ app/src/main/
 | 组件 | 作用 |
 | --- | --- |
 | `rememberAutoTranslated(text, enabled)` | 列表/详情中的短文本自动翻译状态机，返回当前展示文本与是否翻译中 |
-| `RepoCard(repo, rank, followed, onToggleFollow, onClick)` | 榜单/搜索/关注列表卡片：名次、头像、全名、已关注书签角标、描述（可翻译）、语言色点、Star、Fork；长按弹出「关注项目 / 取消关注」唯一菜单项 |
+| `RepoCard(repo, rank, topBadge, followed, onToggleFollow, onClick)` | 榜单/搜索/关注列表卡片：名次、头像、全名、榜首称号备注（`topBadge` 由当前档位的 `badge` 传入）、已关注书签角标、描述（可翻译）、语言色点、Star、Fork；长按弹出「关注项目 / 取消关注」唯一菜单项 |
 | `RepoMetaRow(repo, showForks)` | 语言、Star、Fork 一行元信息；详情卡片 `showForks = false` |
 | `OwnerAvatar(owner, size)` | 头像与首字母回退 |
 | `MessageState` | 空态 / 错误态 + 重试按钮的统一布局 |
@@ -709,8 +724,9 @@ app/src/main/
 
 | 风险点 | 处理方式 |
 | --- | --- |
-| Token 泄露到网络线路 | 匿名反代不携带 Token；Token 反代默认关闭，开启后带 Token 请求在直连失败时才走公共反代；设置页明确提示线路方可见令牌 |
-| Token 本地存储 | 仅存应用私有 `SharedPreferences`，不参与备份导出以外的共享；界面输入为密码样式；不写日志 |
+| Token 泄露到网络线路 | 匿名反代不携带 Token；Token 反代默认关闭，开启后带 Token 请求在直连失败时才走公共反代；「我的 → 账号设置」明确提示线路方可见令牌 |
+| 设备码授权链路 | 授权端点只直连 `github.com`，不经镜像 / 反代 / 自定义 API，不携带已保存 Token；授权码约 15 分钟有效，轮询协程可随时取消；Client ID 非密钥，Client Secret 不需要也不内置 |
+| Token 本地存储 | 经 Android Keystore 的 AES-256-GCM 加密后存应用私有 `SharedPreferences`（`SecureStore`），旧版明文首次读取时迁移；`allowBackup = false` 不进云备份；界面输入为密码样式；不写日志 |
 | WebView 注入 | `marked` + `DOMPurify` 净化；Markdown 文本 JSON 转义注入；关闭 DOM Storage / 文件访问 / 混合内容；外部链接交系统浏览器 |
 | 路径穿越 | 下载子目录每段替换非法字符并去除 `..` |
 | 明文 HTTP | `usesCleartextTraffic=false` 且 `network_security_config` 全局禁止明文；远程配置、镜像、API 地址均要求 `https://` |
@@ -747,7 +763,7 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
   ```
 
   产物位于 `app/build/outputs/apk/`。离线环境可在命令前加 `--offline` 并设置 `GRADLE_USER_HOME`（缓存齐全时）。
-- **签名**：当前 `release` 构建复用 debug 签名（`signingConfig = signingConfigs.getByName("debug")`），用于内部测试与自用分发；正式上架前应替换为自己的 keystore 并在 CI 中通过环境变量注入密码。`isMinifyEnabled = true` + `isShrinkResources = true`，启用 R8 代码压缩与资源压缩（规则见 `app/proguard-rules.pro`），0.12.1 起安装包由约 11.4 MB 降到约 1.7 MB。`allowBackup = false`，Token 与翻译 Key 不进入系统云备份。
+- **签名**：`release` 构建使用项目正式签名（RSA 2048，有效期 10000 天，证书 `CN=Xingbang`）。密钥库路径、别名与密码由 `local.properties`（已在 `.gitignore` 中忽略）或环境变量 `XINGBANG_STORE_FILE` / `XINGBANG_STORE_PASSWORD` / `XINGBANG_KEY_ALIAS` / `XINGBANG_KEY_PASSWORD` 提供，未配置时回退 debug 签名并打印警告；证书 SHA-256 公开在 README「签名指纹」，发布前用 `apksigner verify --print-certs` 核对。0.12.5 起由 debug 签名迁移（v0.13 沿用同一证书），旧版用户需先卸载重装（关注列表可导出后导入）；密钥库与密码必须离线备份，丢失后无法再给现有用户发更新。`isMinifyEnabled = true` + `isShrinkResources = true`，启用 R8 代码压缩与资源压缩（规则见 `app/proguard-rules.pro`），0.12.1 起安装包由约 11.4 MB 降到约 1.7 MB。`allowBackup = false`，Token 与翻译 Key 不进入系统云备份。
 - **远程配置**：仓库根目录 `network-config.json` 即 App 启动拉取的配置源，修改后推送到两个平台的主分支即可热更新线路，无需发版（详细格式见 6.3）。
 
 ---
@@ -756,15 +772,15 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
 
 | 现状 | 说明 / 可能演进 |
 | --- | --- |
-| 榜单 / 搜索每页 30 条 | 目前只取第 1 页，未做上拉分页；可按 GitHub Search 分页参数扩展 |
-| 榜单口径 | 按“窗口内有推送 + 总 Star 阈值”排序，不是 Star 净增榜 |
+| 榜单 / 搜索最多 1000 条 | 已做网络分页（每页 30 条，最多 34 页），但 GitHub Search 只返回前 1000 条结果，不是真无限；滚到底自动追加或下拉刷新追加，每次动作吃 1 次搜索配额（匿名 10 次/分钟、带 Token 30 次/分钟），限流时显示「重试」 |
+| 榜单口径 | 日/周/月规则一致（同一 `stars:>=1000` 门槛 + 窗口内有推送，只差 1/7/30 天）、新秀榜按“近 7 天新建 + 近 3 天有推送 + 50 Star”、总榜按“全历史累计 Star（万星以上）”，均按总 Star 排序，不是 Star 净增榜；三档头部自然重合属据实结果，不加人为分层；增量榜需自建快照差分或 GraphQL 星标时间线 |
 | 匿名 API 反代依赖第三方 | 公共反代可能下线或限流，通过远程 `network-config.json` 热更新线路 |
 | 翻译质量 | 取决于所选引擎；长文档只翻译前 18000 字符，超出部分保留原文并提示 |
 | 仅支持 GitHub 公开资源 | 不提供 Issue / PR / Gist 浏览，不提供推送通知 |
 | Release 仅列最近 10 条 | 可按需增加“加载更多” |
 | 更新安装 | 走系统安装器，需要用户确认；不提供静默自更新 |
 | 大文件分段并发下载 | 已评估但暂缓：镜像 Range / 206 支持不一，优先做单流断点续传与跨线路校验；切换线路后仍从 0 重新下载 |
-| 签名 | 发布包仍使用 debug 签名，正式分发前需替换为正式 keystore |
+| 签名 | 发布包使用项目正式签名（RSA 2048，证书 SHA-256 见 README「签名指纹」）；0.12.5 起由 debug 签名迁移、v0.13 沿用同一证书，旧版用户需先卸载重装 |
 | 关注仅为本地列表 | 最多 200 个项目；进入关注页自动刷新快照（10 分钟节流，受 API 额度限制），离线时展示本地快照；不跨设备同步，不提供“全部清空”，需逐个取消关注 |
 
 ---
@@ -783,11 +799,11 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
 | 语言检测、翻译解析、引擎链、缓存 | `Translate.kt` |
 | 详情页、Star 按钮、版本手风琴下载弹层 | `DetailScreen.kt` |
 | Release 更新日志解析（ReleaseNotesParser） | `ReleaseNotes.kt` |
-| 账号登录、仓库管理、发布 Release | `MeScreen.kt` |
+| 账号登录（设备码流程）、账号设置面板、仓库管理、发布 Release | `MeScreen.kt` / `GithubLogin.kt` |
 | 关注存储、按更新时间排序、切换、快照 JSON、上限、刷新应用 | `FollowStore.kt` / `Models.kt` |
 | 关注列表刷新（额度预算、并发、熔断） | `FollowRefresher.kt` / `GithubApi.kt`（`refreshRepo`、`coreRateLimit`） |
 | 榜单关注入口、关注列表、分享文本与分享 Intent | `HomeScreen.kt` / `DetailScreen.kt` |
-| 设置界面（含关于与更新） | `SettingsScreen.kt` |
+| 设置界面（含关于与更新；不含 Token / 账号选项） | `SettingsScreen.kt` |
 | 版本检查与双源回退 | `UpdateManager.kt` |
 | 主题、通用组件、头像 | `Theme.kt` / `Components.kt` / `Avatars.kt` |
 | 网络配置资源 | `app/src/main/res/xml/network_security_config.xml`、`network-config.json` |

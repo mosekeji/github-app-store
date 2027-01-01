@@ -69,17 +69,7 @@ internal object ReadmeImageLoader {
     private val UA get() = "Xingbang/${BuildConfig.VERSION_NAME} (Android)"
 
     /** 只拦截 GitHub 的 README 图片主机；外部图床保持直连。 */
-    fun matches(url: String): Boolean {
-        val u = url.toHttpUrlOrNull() ?: return false
-        if (u.scheme != "https") return false
-        val host = u.host.lowercase()
-        return when {
-            host == "raw.githubusercontent.com" -> true
-            host == "user-images.githubusercontent.com" -> true
-            host == "github.com" -> u.encodedPath.startsWith("/user-attachments/")
-            else -> false
-        }
-    }
+    fun matches(url: String): Boolean = TrafficClassifier.isReadmeImageUrl(url)
 
     /** WebView 回调使用：匹配并成功取到有效图片才返回响应，否则返回 null 走原始地址。 */
     fun responseFor(url: String): WebResourceResponse? {

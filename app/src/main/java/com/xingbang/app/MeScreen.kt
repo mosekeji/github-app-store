@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.AlertDialog
@@ -71,12 +72,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -105,6 +109,15 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
     var releaseRepo by remember { mutableStateOf<Repo?>(null) }
     var showCreate by remember { mutableStateOf(false) }
 
+    // GitHub 账号登录（设备码流程）与「账号设置」面板
+    var showAccountSheet by remember { mutableStateOf(false) }
+    var accountNeedClientId by remember { mutableStateOf(false) }
+    var deviceCode by remember { mutableStateOf<GithubLogin.DeviceCode?>(null) }
+    var deviceStatus by remember { mutableStateOf("") }
+    var deviceError by remember { mutableStateOf<String?>(null) }
+    var deviceStarting by remember { mutableStateOf(false) }
+    var deviceJob by remember { mutableStateOf<Job?>(null) }
+
     fun resetAccount() {
         viewer = null
         repos = emptyList()
@@ -115,6 +128,81 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
         deleteTarget = null
         releaseRepo = null
         showCreate = false
+    }
+
+    fun logout() {
+        SettingsStore.updateGithubToken("")
+        SettingsStore.updateLoginMethod("token")
+        GithubApi.clearCache(clearDisk = true)
+        resetAccount()
+    }
+
+    fun cancelDeviceLogin() {
+        deviceJob?.cancel()
+        deviceJob = null
+        deviceCode = null
+        deviceStatus = ""
+        deviceError = null
+        deviceStarting = false
+    }
+
+    fun startDeviceLogin() {
+        val clientId = GithubLogin.clientId()
+        if (clientId.isBlank()) {
+            accountNeedClientId = true
+            showAccountSheet = true
+            Toast.makeText(
+                context.applicationContext,
+                "请先在「账号设置」填写 OAuth App 的 Client ID",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        deviceStarting = true
+        deviceError = null
+        deviceStatus = "正在向 GitHub 申请一次性授权码…"
+        scope.launch {
+            val code = try {
+                withContext(Dispatchers.IO) { GithubLogin.requestDeviceCode(clientId) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                deviceError = e.message ?: "申请授权码失败"
+                deviceStatus = ""
+                deviceStarting = false
+                return@launch
+            }
+            deviceCode = code
+            deviceStatus = "请在 GitHub 页面输入上方授权码并完成授权"
+            deviceStarting = false
+            deviceJob = scope.launch {
+                try {
+                    val accessToken = withContext(Dispatchers.IO) {
+                        GithubLogin.awaitAccessToken(code, clientId) { status ->
+                            withContext(Dispatchers.Main) { deviceStatus = status }
+                        }
+                    }
+                    // 先验证令牌确实可用，再落盘，避免把无效凭据写进加密存储。
+                    withContext(Dispatchers.IO) { GithubApi.getViewer(accessToken) }
+                    SettingsStore.updateGithubToken(accessToken)
+                    SettingsStore.updateLoginMethod("oauth")
+                    GithubApi.clearCache(clearDisk = true)
+                    deviceCode = null
+                    deviceStatus = ""
+                    deviceError = null
+                    deviceJob = null
+                    Toast.makeText(context.applicationContext, "GitHub 账号登录成功", Toast.LENGTH_SHORT).show()
+                    reloadKey++
+                } catch (e: CancellationException) {
+                    // 用户取消，状态已由 cancelDeviceLogin 清理
+                } catch (e: Exception) {
+                    deviceError = e.message ?: "登录失败，请重试"
+                    deviceStatus = ""
+                } finally {
+                    deviceJob = null
+                }
+            }
+        }
     }
 
     LaunchedEffect(token, reloadKey) {
@@ -210,17 +298,22 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
                     )
                 }
             }
+            IconButton(onClick = { showAccountSheet = true }) {
+                Icon(
+                    Icons.Filled.Settings,
+                    contentDescription = "账号设置",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
         when {
             token.isBlank() || authError != null -> LoginView(
                 authError = authError,
                 onLoggedIn = { reloadKey++ },
-                onLogout = {
-                    SettingsStore.updateGithubToken("")
-                    GithubApi.clearCache(clearDisk = true)
-                    resetAccount()
-                }
+                onLogout = { logout() },
+                onDeviceLogin = { startDeviceLogin() },
+                onAccountSettings = { showAccountSheet = true }
             )
 
             loading && viewer == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -252,12 +345,15 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
                 val user = viewer
                 if (user != null) {
                     item(key = "profile") {
-                        ProfileCard(user = user, repoCount = if (hasMore) null else repos.size, onLogout = {
-                            SettingsStore.updateGithubToken("")
-                            GithubApi.clearCache(clearDisk = true)
-                            resetAccount()
-                            Toast.makeText(context.applicationContext, "已退出 GitHub 账号", Toast.LENGTH_SHORT).show()
-                        })
+                        ProfileCard(
+                            user = user,
+                            repoCount = if (hasMore) null else repos.size,
+                            loginMethod = SettingsStore.loginMethod,
+                            onLogout = {
+                                logout()
+                                Toast.makeText(context.applicationContext, "已退出 GitHub 账号", Toast.LENGTH_SHORT).show()
+                            }
+                        )
                     }
                 }
                 item(key = "create") {
@@ -421,25 +517,66 @@ fun MeScreen(onOpenRepo: (Repo) -> Unit) {
             )
         }
     }
+
+    if (showAccountSheet) {
+        AccountSettingsSheet(
+            loggedIn = token.isNotBlank() && authError == null,
+            highlightClientId = accountNeedClientId,
+            onDismiss = {
+                showAccountSheet = false
+                accountNeedClientId = false
+            },
+            onChanged = {
+                GithubApi.clearCache(clearDisk = true)
+                reloadKey++
+            },
+            onLogout = {
+                showAccountSheet = false
+                logout()
+                Toast.makeText(context.applicationContext, "已退出 GitHub 账号", Toast.LENGTH_SHORT).show()
+            },
+            onDeviceLogin = {
+                showAccountSheet = false
+                startDeviceLogin()
+            }
+        )
+    }
+
+    if (deviceStarting || deviceCode != null || deviceError != null) {
+        DeviceLoginDialog(
+            code = deviceCode,
+            status = deviceStatus,
+            error = deviceError,
+            waiting = deviceJob != null,
+            onOpenPage = { openInBrowser(context, deviceCode?.verificationUri ?: GithubLogin.VERIFICATION_URI) },
+            onDismiss = { cancelDeviceLogin() },
+            onRetry = {
+                cancelDeviceLogin()
+                startDeviceLogin()
+            }
+        )
+    }
 }
 
 private fun withTokenNetworkHint(message: String?): String {
     val base = message ?: "加载失败"
     return if (!SettingsStore.tokenViaMirror && (base.contains("网络连接失败") || base.contains("Failed to connect") || base.contains("timeout", ignoreCase = true))) {
-        "$base\n当前网络直连 GitHub 失败。可到「设置 → 接口线路」开启「直连失败时允许经加速线路转发 Token」后重试。"
+        "$base\n当前网络直连 GitHub 失败。可到「我的 → 账号设置」开启「直连失败时允许经加速线路转发 Token」后重试。"
     } else base
 }
 
 // ---------- 登录 ----------
 
 @Composable
-private fun LoginView(authError: String?, onLoggedIn: () -> Unit, onLogout: () -> Unit) {
-    val scope = rememberCoroutineScope()
+private fun LoginView(
+    authError: String?,
+    onLoggedIn: () -> Unit,
+    onLogout: () -> Unit,
+    onDeviceLogin: () -> Unit,
+    onAccountSettings: () -> Unit
+) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    var input by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var useToken by remember { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -510,80 +647,47 @@ private fun LoginView(authError: String?, onLoggedIn: () -> Unit, onLogout: () -
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = {
-                        input = it
-                        error = null
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Personal Access Token") },
-                    placeholder = { Text("github_pat_… 或 ghp_…") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    visualTransformation = PasswordVisualTransformation(),
-                    trailingIcon = {
-                        TextButton(onClick = {
-                            clipboard.getText()?.text?.trim()?.let {
-                                input = it
-                                error = null
-                            }
-                        }) { Text("粘贴", fontSize = 12.sp) }
-                    }
-                )
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(14.dp))
                 Button(
-                    onClick = {
-                        busy = true
-                        error = null
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) { GithubApi.getViewer(input.trim()) }
-                                SettingsStore.updateGithubToken(input.trim())
-                                GithubApi.clearCache(clearDisk = true)
-                                input = ""
-                                Toast.makeText(context.applicationContext, "登录成功", Toast.LENGTH_SHORT).show()
-                                onLoggedIn()
-                            } catch (e: Exception) {
-                                error = withTokenNetworkHint(e.message)
-                            } finally {
-                                busy = false
-                            }
-                        }
-                    },
-                    enabled = input.isNotBlank() && !busy,
+                    onClick = onDeviceLogin,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(46.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    if (busy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(if (busy) "验证中…" else "验证并登录", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                }
-                if (!error.isNullOrBlank()) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        error ?: "",
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp,
-                        color = MaterialTheme.colorScheme.error
-                    )
+                    Icon(Icons.Filled.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("使用 GitHub 账号登录", fontSize = 14.sp, fontWeight = FontWeight.Bold)
                 }
                 Text(
-                    "Token 只保存在本机应用私有目录。默认仅直接发往 GitHub 官方接口；如开启「直连失败时允许经加速线路转发 Token」，网络不通时会经公共加速线路转发。",
+                    "在 GitHub 官方页面输入一次性授权码完成授权，不需要手动创建 Token；首次使用需在「账号设置」填写 OAuth App 的 Client ID。",
                     fontSize = 10.5.sp,
                     lineHeight = 15.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 8.dp)
+                    modifier = Modifier.padding(top = 7.dp)
                 )
+
+                Spacer(Modifier.height(6.dp))
+                TextButton(
+                    onClick = { useToken = !useToken },
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                ) {
+                    Text(
+                        if (useToken) "收起 Token 登录" else "改用 Personal Access Token 登录",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (useToken) {
+                    Spacer(Modifier.height(4.dp))
+                    TokenInputCard(onSaved = onLoggedIn)
+                }
+                TextButton(
+                    onClick = onAccountSettings,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                ) {
+                    Text("账号设置（令牌转发 / Client ID）", fontSize = 12.5.sp)
+                }
             }
         }
 
@@ -597,38 +701,402 @@ private fun LoginView(authError: String?, onLoggedIn: () -> Unit, onLogout: () -
         ) {
             Column(Modifier.padding(14.dp)) {
                 Text(
-                    "令牌需要哪些权限",
+                    "两种登录方式",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "经典 Token：勾选 repo；如需删除仓库，再勾选 delete_repo。\n" +
-                        "Fine-grained Token：Repository permissions 里给 Administration 与 Contents 读写；" +
-                        "Account permissions 里给 Administration 写（新建仓库）。\n" +
-                        "只做排行榜浏览时不需要登录，不登录也能下载公开 Release。",
+                    "GitHub 账号登录：设备码流程（OAuth Device Flow），在网页端授权后由 GitHub 颁发令牌，权限按需授予、可随时在 GitHub 撤销。\n" +
+                        "Token 登录：手动填写 Personal Access Token。经典 Token 勾选 repo，删除仓库再勾选 delete_repo；" +
+                        "Fine-grained Token 给 Administration 与 Contents 读写、Account 的 Administration 写。\n" +
+                        "只浏览排行榜和下载公开 Release 不需要登录。",
                     fontSize = 11.5.sp,
                     lineHeight = 18.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    "在 GitHub 网页端：Settings → Developer settings → Personal access tokens 创建。",
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                TextButton(
+                    onClick = { openInBrowser(context, "https://github.com/settings/tokens") },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                ) {
+                    Text("打开 GitHub Token 设置页 ›", fontSize = 11.5.sp)
+                }
             }
         }
         Spacer(Modifier.height(24.dp))
     }
 }
 
+/** Token 输入与验证：登录页与「账号设置」共用，写入前先用 /user 验证令牌可用。 */
+@Composable
+private fun TokenInputCard(onSaved: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var input by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+
+    OutlinedTextField(
+        value = input,
+        onValueChange = {
+            input = it
+            error = null
+        },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("Personal Access Token") },
+        placeholder = { Text("github_pat_… 或 ghp_…") },
+        singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        visualTransformation = PasswordVisualTransformation(),
+        trailingIcon = {
+            TextButton(onClick = {
+                clipboard.getText()?.text?.trim()?.let {
+                    input = it
+                    error = null
+                }
+            }) { Text("粘贴", fontSize = 12.sp) }
+        }
+    )
+    Spacer(Modifier.height(10.dp))
+    Button(
+        onClick = {
+            busy = true
+            error = null
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) { GithubApi.getViewer(input.trim()) }
+                    SettingsStore.updateGithubToken(input.trim())
+                    SettingsStore.updateLoginMethod("token")
+                    GithubApi.clearCache(clearDisk = true)
+                    input = ""
+                    Toast.makeText(context.applicationContext, "登录成功", Toast.LENGTH_SHORT).show()
+                    onSaved()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    error = withTokenNetworkHint(e.message)
+                } finally {
+                    busy = false
+                }
+            }
+        },
+        enabled = input.isNotBlank() && !busy,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                color = MaterialTheme.colorScheme.onPrimary,
+                strokeWidth = 2.dp
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(if (busy) "验证中…" else "验证并登录", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    }
+    if (!error.isNullOrBlank()) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            error ?: "",
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
+    Text(
+        "令牌经 Android Keystore 加密后只保存在本机应用私有目录。默认仅直接发往 GitHub 官方接口；如开启「直连失败时允许经加速线路转发 Token」，网络不通时会经白名单可信镜像转发。",
+        fontSize = 10.5.sp,
+        lineHeight = 15.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 8.dp)
+    )
+}
+
+/**
+ * 「我的 → 账号设置」：账号、令牌、令牌转发开关、OAuth Client ID 全部集中在这里，
+ * 设置页不再保留任何 Token 相关入口。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AccountSettingsSheet(
+    loggedIn: Boolean,
+    highlightClientId: Boolean,
+    onDismiss: () -> Unit,
+    onChanged: () -> Unit,
+    onLogout: () -> Unit,
+    onDeviceLogin: () -> Unit
+) {
+    val context = LocalContext.current
+    var clientId by remember { mutableStateOf(SettingsStore.githubClientId) }
+    var showClientId by remember { mutableStateOf(highlightClientId || !GithubLogin.hasClientId()) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(start = 18.dp, end = 18.dp, bottom = 20.dp)
+        ) {
+            Text(
+                "账号设置",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                "GitHub 账号、令牌与登录相关配置集中在「我的」，设置页不再保留入口。",
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 3.dp, bottom = 10.dp)
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("当前状态", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                Text(
+                    when {
+                        !loggedIn -> "未登录"
+                        SettingsStore.loginMethod == "oauth" -> "GitHub 账号授权"
+                        else -> "Personal Access Token"
+                    },
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (!loggedIn) {
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = onDeviceLogin,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp),
+                    shape = RoundedCornerShape(13.dp)
+                ) { Text("使用 GitHub 账号登录", fontSize = 13.5.sp, fontWeight = FontWeight.Bold) }
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            Text(
+                "更换 / 填写 Token",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(8.dp))
+            TokenInputCard(onSaved = onChanged)
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "直连失败时允许经加速线路转发 Token",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        "默认关闭更安全；开启后令牌会经白名单可信镜像（gh-proxy.org / gh-proxy.com）转发，包括账号接口与写操作；远程配置新增的镜像始终匿名，不会收到令牌。",
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = SettingsStore.tokenViaMirror,
+                    onCheckedChange = {
+                        SettingsStore.updateTokenViaMirror(it)
+                        GithubApi.clearCache()
+                    }
+                )
+            }
+            HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { showClientId = !showClientId }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "OAuth Client ID（GitHub 账号登录）",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (highlightClientId) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        if (GithubLogin.hasClientId()) "已配置，可使用账号登录" else "未配置，账号登录需要填写",
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    if (showClientId) "收起" else "展开 ›",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            if (showClientId) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = clientId,
+                    onValueChange = {
+                        clientId = it
+                        SettingsStore.updateGithubClientId(it)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("OAuth App Client ID") },
+                    placeholder = { Text("Iv1.xxxxxxxxxxxxxxxx") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Text(
+                    "在 GitHub → Settings → Developer settings → OAuth Apps 新建应用，并在应用设置里开启「Device Flow」，然后复制 Client ID 填入；设备码流程不需要 Client Secret，回调地址可随意填写。Client ID 不是密钥，若构建时已内置可留空。",
+                    fontSize = 10.5.sp,
+                    lineHeight = 15.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+                TextButton(
+                    onClick = { openInBrowser(context, GithubLogin.OAUTH_APP_SETTINGS) },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                ) { Text("打开 GitHub OAuth Apps 设置 ›", fontSize = 11.5.sp) }
+            }
+            if (loggedIn) {
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                TextButton(
+                    onClick = onLogout,
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp)
+                ) {
+                    Text("退出登录", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    }
+}
+
+/** 设备码授权窗口：显示一次性 user_code，打开官方授权页，后台轮询直到拿到令牌。 */
+@Composable
+private fun DeviceLoginDialog(
+    code: GithubLogin.DeviceCode?,
+    status: String,
+    error: String?,
+    waiting: Boolean,
+    onOpenPage: () -> Unit,
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit
+) {
+    val clipboard = LocalClipboardManager.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("GitHub 账号登录", fontWeight = FontWeight.Bold, fontSize = 17.sp) },
+        text = {
+            Column(Modifier.fillMaxWidth()) {
+                if (code == null) {
+                    if (status.isNotBlank()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Text(status, fontSize = 12.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    if (!error.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(error, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                } else {
+                    Text(
+                        "在 GitHub 官方授权页面输入这个一次性授权码：",
+                        fontSize = 12.5.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            code.userCode,
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 5.sp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(vertical = 14.dp, horizontal = 12.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { clipboard.setText(AnnotatedString(code.userCode)) },
+                            shape = RoundedCornerShape(11.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("复制授权码", fontSize = 12.5.sp) }
+                        Button(
+                            onClick = onOpenPage,
+                            shape = RoundedCornerShape(11.dp),
+                            modifier = Modifier.weight(1f)
+                        ) { Text("打开授权页面", fontSize = 12.5.sp) }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "授权码约 ${code.expiresInSeconds / 60} 分钟内有效；完成网页授权后本窗口会自动关闭。授权只直连 github.com，不经过加速镜像。",
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (waiting) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                status.ifBlank { "正在等待授权…" },
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    if (!error.isNullOrBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(error, fontSize = 12.sp, lineHeight = 17.sp, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (error != null || (code != null && !waiting)) {
+                TextButton(onClick = onRetry) { Text("重新发起", fontWeight = FontWeight.Bold) }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
+}
+
 // ---------- 资料卡 ----------
 
 @Composable
-private fun ProfileCard(user: GithubUser, repoCount: Int?, onLogout: () -> Unit) {
+private fun ProfileCard(
+    user: GithubUser,
+    repoCount: Int?,
+    loginMethod: String,
+    onLogout: () -> Unit
+) {
     val shape = RoundedCornerShape(22.dp)
     // 阴影在最底层，裁剪后铺渐变，避免透明 Surface 的阴影叠在渐变上形成灰边。
     Box(
@@ -658,6 +1126,12 @@ private fun ProfileCard(user: GithubUser, repoCount: Int?, onLogout: () -> Unit)
                         text = "@${user.login}",
                         fontSize = 12.sp,
                         color = Color(0xFFEAF2FF).copy(alpha = 0.64f)
+                    )
+                    Text(
+                        text = if (loginMethod == "oauth") "GitHub 账号授权登录" else "Token 登录",
+                        fontSize = 10.sp,
+                        color = Color(0xFFEAF2FF).copy(alpha = 0.48f),
+                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
                 TextButton(onClick = onLogout) {

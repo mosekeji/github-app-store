@@ -192,6 +192,8 @@ fun RepoCard(
     repo: Repo,
     rank: Int?,
     modifier: Modifier = Modifier,
+    /** 榜首称号备注，由当前榜单档位据实传入（如 今日之星 / 星冠）。 */
+    topBadge: String = "今日之星",
     followed: Boolean = false,
     showFollowBadge: Boolean = true,
     showUpdateTime: Boolean = false,
@@ -284,7 +286,7 @@ fun RepoCard(
                         if (isTop1) {
                             Spacer(Modifier.width(5.dp))
                             PillTag(
-                                text = "今日之星",
+                                text = topBadge,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 background = MaterialTheme.colorScheme.primaryContainer
                             )
