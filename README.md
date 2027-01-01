@@ -16,6 +16,8 @@ GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是 **
 
 ## 界面预览
 
+> 下列为按当前实现绘制的界面示意图（预置演示数据，非真机截屏）。
+
 <table>
 <tr>
 <td align="center"><img src="./docs/screenshots/01-home.png" width="200" alt="榜单首页"><br>榜单首页 · 五档周期与榜首称号</td>
