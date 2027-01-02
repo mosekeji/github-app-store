@@ -66,9 +66,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -1098,16 +1101,27 @@ private fun ProfileCard(
     onLogout: () -> Unit
 ) {
     val shape = RoundedCornerShape(22.dp)
-    // 阴影在最底层，裁剪后铺渐变，避免透明 Surface 的阴影叠在渐变上形成灰边。
+    // 自绘不透明渐变 + 描边，不用 elevation 阴影：避免阴影图层按矩形 bounds 合成出直角色块。
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .shadow(3.dp, shape, clip = false)
             .clip(shape)
-            .background(
-                Brush.linearGradient(listOf(Color(0xFF16263C), Color(0xFF0B1A16))),
-                shape
-            )
+            .drawBehind {
+                val radius = CornerRadius(22.dp.toPx())
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(Color(0xFF16263C), Color(0xFF0B1A16)),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height)
+                    ),
+                    cornerRadius = radius
+                )
+                drawRoundRect(
+                    color = Color(0xFF243B55),
+                    cornerRadius = radius,
+                    style = Stroke(width = 1.dp.toPx())
+                )
+            }
     ) {
         Column(Modifier.padding(15.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

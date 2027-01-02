@@ -6,7 +6,7 @@
 
 GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是 **新秀 / 日 / 周 / 月 / 总（历史总榜）五档热门项目排行榜**，顶部标签按分类筛选，打开项目直接看 README，并在应用内选择 Release 文件下载。
 
-当前版本 **v0.13**（2027-01-02）。Kotlin + Jetpack Compose（Material 3），minSdk 26；正式签名发布，Token 与翻译密钥经 Android Keystore 加密落盘；支持 GitHub 设备码登录与 Token 登录、ETag 条件缓存、下载 / 头像 / README 图片的多线路竞速、关注列表与内置版本更新检查。
+当前版本 **v0.13.1**（2027-01-02）。Kotlin + Jetpack Compose（Material 3），minSdk 26；正式签名发布，Token 与翻译密钥经 Android Keystore 加密落盘；支持 GitHub 设备码登录与 Token 登录、ETag 条件缓存、下载 / 头像 / README 图片的多线路竞速、关注列表与内置版本更新检查。
 
 > 本项目是非官方客户端，与 GitHub, Inc. 无任何关联。
 
@@ -87,7 +87,7 @@ GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是 **
 
 > 发布包使用项目正式签名：`app/build.gradle.kts` 从 `local.properties`（已被忽略）或环境变量 `XINGBANG_STORE_FILE` / `XINGBANG_STORE_PASSWORD` / `XINGBANG_KEY_ALIAS` / `XINGBANG_KEY_PASSWORD` 读取 keystore 配置，未配置时回退 debug 签名并打印警告。
 >
-> 0.12.5 起签名由 debug 切换为正式证书（v0.13 沿用同一证书），已安装 0.12.4 及更早版本的设备需先卸载再安装（关注列表可先在旧版导出、装新版后导入）。
+> 0.12.5 起签名由 debug 切换为正式证书（v0.13.1 沿用同一证书），已安装 0.12.4 及更早版本的设备需先卸载再安装（关注列表可先在旧版导出、装新版后导入）。
 
 ### 签名指纹
 
@@ -135,10 +135,10 @@ GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是 **
 
 ## 下载
 
-当前正式版 **v0.13**（`versionCode 32`，约 1.7 MB）：
+当前正式版 **v0.13.1**（`versionCode 33`，约 1.7 MB）：
 
-- GitHub Releases：<https://github.com/mosekeji/github-app-store/releases/tag/v0.13>（`xingbang-v0.13.apk`）
-- 码云发行版：<https://gitee.com/mstf/github-app-store/releases/tag/v0.13>（`GitHub星榜-v0.13.apk`）
+- GitHub Releases：<https://github.com/mosekeji/github-app-store/releases/tag/v0.13.1>（`xingbang-v0.13.1.apk`）
+- 码云发行版：<https://gitee.com/mstf/github-app-store/releases/tag/v0.13.1>（`GitHub星榜-v0.13.1.apk`）
 
 App 内置更新检查默认走码云、可切换 GitHub，发现新版本会弹窗引导经内置下载器安装。安装包一律使用上面的正式证书签名，核对指纹见「签名指纹」。
 

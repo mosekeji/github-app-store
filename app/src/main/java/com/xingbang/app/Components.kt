@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,10 +37,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -186,6 +188,55 @@ fun RepoMetaRow(repo: Repo, showForks: Boolean = true) {
     }
 }
 
+/**
+ * 统一的圆角卡片容器（安全底色方案）。
+ *
+ * 背景只用一次 `drawRoundRect` 在圆角路径内画**不透明**颜色，不创建任何 elevation / RenderEffect
+ * 离屏图层，也不靠半透明色叠加。原因：Android 上 `Modifier.shadow` 的 elevation 层会被按
+ * **矩形 bounds** 合成，圆角卡片叠半透明渐变时，圆角裁剪在部分 GPU 驱动上失效，出现比卡片小一圈的
+ * 直角色块（0.12 玻璃版 `Modifier.blur` 的白色矩形块是同一类问题）。改为单层圆角自绘后从根上消失。
+ *
+ * - [accent] 为 true 时底色从左上角的 [cardAccentTop] 渐变到右下角的 surface，描边同色系加深一档；
+ * - 为 false 时是纯 surface 底色 + 普通 outline 描边；
+ * - [innerModifier] 在裁剪与描边之后应用，用于 `clickable`（保证水波纹也被圆角裁掉）。
+ */
+@Composable
+fun TintedCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 20.dp,
+    accent: Boolean = false,
+    borderWidth: Dp = 1.dp,
+    borderColor: Color = if (accent) cardAccentLine() else MaterialTheme.colorScheme.outline,
+    innerModifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    val surface = MaterialTheme.colorScheme.surface
+    val topColor = if (accent) cardAccentTop() else surface
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .drawBehind {
+                val radius = CornerRadius(cornerRadius.toPx())
+                if (accent) {
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(topColor, surface),
+                            start = Offset.Zero,
+                            end = Offset(size.width, size.height)
+                        ),
+                        cornerRadius = radius
+                    )
+                } else {
+                    drawRoundRect(color = surface, cornerRadius = radius)
+                }
+            }
+            .border(borderWidth, borderColor, shape)
+            .then(innerModifier),
+        content = content
+    )
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun RepoCard(
@@ -204,32 +255,21 @@ fun RepoCard(
     val haptic = LocalHapticFeedback.current
 
     val isTop1 = rank == 1
-    val shape = RoundedCornerShape(20.dp)
-    // 卡片底色：Top 1 用淡绿渐变，其余为纯白/深色表面色。
-    val cardBg: Brush = if (isTop1) topOneBrush() else SolidColor(MaterialTheme.colorScheme.surface)
     Box(modifier = modifier) {
-        // 顺序必须是 阴影 → 裁剪 → 背景 → 描边 → 点击：
-        // 阴影要画在最底层，否则会叠在渐变/底色上面，形成一圈灰边。
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .shadow(1.dp, shape, clip = false)
-                .clip(shape)
-                .background(cardBg, shape)
-                .border(
-                    1.dp,
-                    if (isTop1) XTopOneLine else MaterialTheme.colorScheme.outline.copy(alpha = 0.75f),
-                    shape
-                )
-                .combinedClickable(
-                    onClick = onClick,
-                    onLongClick = {
-                        if (onToggleFollow != null) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            menuOpen = true
-                        }
+        // 卡片底色统一走 TintedCard：自绘不透明圆角背景，不使用 elevation 阴影与半透明叠色。
+        TintedCard(
+            modifier = Modifier.fillMaxWidth(),
+            cornerRadius = 20.dp,
+            accent = isTop1,
+            innerModifier = Modifier.combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    if (onToggleFollow != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        menuOpen = true
                     }
-                )
+                }
+            )
         ) {
             Row(Modifier.padding(horizontal = 11.dp, vertical = 10.dp), verticalAlignment = Alignment.Top) {
                 if (rank != null) {

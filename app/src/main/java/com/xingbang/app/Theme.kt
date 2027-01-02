@@ -101,24 +101,44 @@ fun rankColors(rank: Int): Pair<Color, Color> = when (rank) {
     else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
 }
 
-/** Top 1 卡片的淡绿渐变底色。 */
+/**
+ * 不透明混色：把 [tint] 按 [ratio] 与 [base] 在 sRGB 空间逐通道插值，返回 alpha=1 的实色。
+ *
+ * 卡片底色一律用这个函数"预混"出不透明色，而不是 `color.copy(alpha = ...)` 叠在底层色上。
+ * 原因：半透明画刷 + elevation 阴影 / RenderEffect 等需要离屏合成的效果叠加时，Android 会按
+ * 矩形 bounds 建图层，圆角裁剪可能失效，出现直角色块（历史问题：榜单 Top1 卡片、详情页 hero、
+ * 我的资料卡都踩过）。预混成实色后，颜色只落在一层圆角路径里，与合成层无关，深浅主题也不会
+ * 因为叠加顺序不同而偏色。
+ */
+fun mixOpaque(base: Color, tint: Color, ratio: Float): Color {
+    val t = ratio.coerceIn(0f, 1f)
+    return Color(
+        red = base.red + (tint.red - base.red) * t,
+        green = base.green + (tint.green - base.green) * t,
+        blue = base.blue + (tint.blue - base.blue) * t,
+        alpha = 1f
+    )
+}
+
+/** 卡片强调底色强度：浅色主题 10%，深色主题 16%（深色底上需要更高的明度差才看得出来）。 */
 @Composable
 @ReadOnlyComposable
-fun topOneBrush(): androidx.compose.ui.graphics.Brush =
-    if (LocalXDark.current) {
-        androidx.compose.ui.graphics.Brush.linearGradient(
-            listOf(Color(0xFF123424), Color(0xFF111A2B))
-        )
-    } else {
-        androidx.compose.ui.graphics.Brush.linearGradient(
-            listOf(Color(0xFFEAF8F0), Color(0xFFFFFFFF))
-        )
-    }
+fun cardAccentStrength(): Float = if (LocalXDark.current) 0.16f else 0.10f
 
-/** Top 1 卡片的描边色。 */
-val XTopOneLine: Color
-    @Composable @ReadOnlyComposable
-    get() = if (LocalXDark.current) Color(0xFF1F5138) else Color(0xFFBFE8CF)
+/**
+ * 卡片强调渐变的起点色（不透明）：surface 与主色预混，向右下角过渡回 surface。
+ * 榜单 Top1 卡片、详情页顶部概况卡共用这一套色阶。
+ */
+@Composable
+@ReadOnlyComposable
+fun cardAccentTop(): Color =
+    mixOpaque(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.primary, cardAccentStrength())
+
+/** 卡片强调描边色（不透明）：同一主色再深一档，和淡色底拉开一档层次，替代原来的 1dp 阴影。 */
+@Composable
+@ReadOnlyComposable
+fun cardAccentLine(): Color =
+    mixOpaque(MaterialTheme.colorScheme.surface, MaterialTheme.colorScheme.primary, cardAccentStrength() * 2.8f)
 
 @Composable
 fun XingbangTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {

@@ -1,6 +1,6 @@
 # GitHub 星榜 技术方案
 
-> **文档约定**：本文档描述 App 当前版本（`0.13`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
+> **文档约定**：本文档描述 App 当前版本（`0.13.1`）的真实实现与功能细节，是**随代码维护的技术正文**，不是更新日志。功能或实现变化时，直接修订对应章节的文字与配图，不要以“vX.Y.Z 更新”的形式追加条目。
 >
 > 文中原理示意图位于 `docs/tech/`，界面截图按当前实现绘制（预置演示数据，非真机截屏）位于 `docs/screenshots/`。
 
@@ -92,6 +92,7 @@
 - **刷新**：`PullToRefreshBox` 的下拉手势（`isRefreshing = loadingMore`，`onRefresh` 递增 `loadRequest`）与**滚动到底自动追加**共同触发下一批；已经到底时下拉退化为刷新首屏。注意 PTR 手势只在列表位于顶部时生效，列表底部继续下滑靠 `shouldLoadMore` 自动追加，这保证了「30 个之后继续下拉」无需手动点击。标题栏右侧的刷新按钮仍是「刷新首屏」：`GithubApi.clearCache()` + `reloadTick++`，把 `force = true` 传给缓存读取并重置到第 1 页，该按钮在追加请求进行中被禁用，避免两个状态机写回冲突。
 - **分页（每批 30 个）**：`GithubApi.RANK_PAGE_SIZE = 30`、`RANK_MAX_PAGE = 34`（Search 的 1000 条上限），`searchPageUrl` 把 `per_page=30&page=N` 拼进 URL，因此 `cachedJson` 的 L1 内存缓存、L2 磁盘缓存与 ETag / 304 自动按页生效。`HomeScreen` 维护 `page`（已加载页数）、`hasMore`、`loadingMore`、`moreError` 与 `loadRequest` 令牌：`derivedStateOf` 监听 `LazyListState`，滚到末尾前 3 项且非加载中时自动递增令牌（**下滑自动加载**），下拉刷新与底部「下滑自动加载 · 点此立即加载下一页 30 个」按钮也会递增，由独立的 `LaunchedEffect(loadRequest)` 请求下一页。布尔值翻转一次才发一次令牌，配合 `loadingMore` 守卫不会连发。追加时按 `repo.id` 去重（防止排序漂移导致 `LazyColumn` key 冲突），`batch.size < 30`、`422` 或到达 `RANK_MAX_PAGE` 时置 `hasMore = false`。加载中提示「下一页 30 个内容正在加载」，失败显示「重试」按钮；切换分类 / 周期 / 搜索词重置到第 1 页并 `scrollToItem(0)`。冷启动快照 `rankReposPageSnapshot` 优先读第 1 页新缓存，并兼容升级前 `per_page=30` 的旧磁盘快照。
 - **列表项**：名次徽标（前 3 名高亮）、项目头像、`owner/name`（榜首在名称右侧显示 `badge` 称号备注，如「新秀之星」「星冠」；已关注项目再显示蓝色书签角标）、描述（开启“列表描述翻译”时异步显示中文描述）、语言色点、Star 数与 Fork 数。搜索结果不传 `rank`，因此不显示称号。
+- **卡片底色规范（0.13.1 起）**：所有圆角卡片统一走 `TintedCard`——在圆角路径内用一次 `drawRoundRect` 画**不透明**底色，不再用 `Modifier.shadow` 的 elevation 阴影、`blur/RenderEffect` 或 `color.copy(alpha)` 半透明叠层。强调色由 `mixOpaque(surface, primary, r)` 预混实色（浅色 r=10%、深色 r=16%），渐变从左上角强调色过渡到右下角 surface，描边用同色系 `cardAccentLine()`（r×2.8）。0.12 玻璃版的白色矩形块与 0.13 详情 hero 的直角色块同源：离屏合成层（shadow/blur）按**矩形 bounds** 落图，圆角裁剪在部分 GPU 驱动上失效，再叠半透明渐变就出现比卡片小一圈的直角矩形。单层圆角自绘 + 不透明预混从机制上消除了这类伪影，深浅主题色值也稳定。
 - **头像加载**：内存 LruCache + 磁盘缓存（`filesDir/avatars`，SHA-1 命名，最多 400 张）+ 失败短缓存（3 分钟）+ 同 URL 并发合并；直连与至多 2 个声明支持图片场景的镜像**并行竞速**（网络并发上限 4，单张上限 5MB，12 秒总超时），先返回有效图片者胜出，其余请求立即取消；镜像失败单独冷却 10 分钟，不影响其下载用途；只接受 JPEG / PNG / GIF / WebP / BMP 文件头，拒绝 HTML 拦截页。
 - **长按关注**：`RepoCard` 使用 `combinedClickable`，长按触觉反馈并弹出 `DropdownMenu`，仅一项：未关注显示「关注项目」，已关注显示「取消关注」；操作后 Toast 反馈“已关注 / 已取消关注 {fullName}”。单击仍然进入详情。
 - **首页入口**：单行「排行榜」标题 + 五档周期条（新秀榜 / 日榜 / 周榜 / 月榜 / 总榜，占满剩余宽度后等分），下方一行口径说明按档位据实填写（新秀榜「近 7 天新建」、总榜「全历史累计 Star」、其余「{档位名} · 近 N 天有推送」，均附「按总 Star 排序」）；关注列表已移至底部第二个 Tab「关注」。分类标签行在其下。
@@ -122,7 +123,7 @@
 详情页由 `DetailScreen(repo, onBack, onDownload)` 实现，自上而下包含：
 
 1. **顶栏**：返回按钮、`owner/name` 标题（过长时省略）、右上角并排两个图标按钮：“分享项目”（分享图标）与保留的“在浏览器打开”（`ACTION_VIEW` 打开 `repo.htmlUrl`）。
-2. **项目简介卡片**：
+2. **项目简介卡片**（`TintedCard`：自绘不透明圆角渐变 + 1dp 描边，无 elevation 阴影/半透明叠层）：
    - 项目头像（`OwnerAvatar`）、全名、`owner · license`；
    - 项目描述（根据汉化设置自动翻译后展示）；
    - 元信息行 `RepoMetaRow(showForks = false)`：语言色点 + 语言、Star 数（详情卡片不显示 Fork，为右侧两个按钮留出宽度）；
@@ -248,7 +249,7 @@
    - “仅 Wi-Fi 下载”开关（`wifiOnly`）：开启后 `DownloadManager.Request.setAllowedOverMetered(false)`；
    - “保存位置”：`Download/星榜`。
 5. **关于**（副标题「版本 · 更新源与免责声明」）
-   - 版本行显示 `版本名 · GitHub 星榜`（如 `0.13 · GitHub 星榜`）；
+   - 版本行显示 `版本名 · GitHub 星榜`（如 `0.13.1 · GitHub 星榜`）；
    - “检查更新”行：展示 `UpdateManager.lastCheckMessage`（失败为红色），检查中显示进度圈；点击执行 `UpdateManager.check(manual = true)`；
    - “更新源” chips：**码云（推荐，默认）** / GitHub，切换后写入 `SettingsStore.updateSource` 并清空旧检查结果；选 GitHub 时并行竞速官方接口与可信 API 反代，主源不可用时自动回退并注明原因；
    - 说明折叠：更新包下载方式与免责声明。
@@ -679,7 +680,7 @@ app/src/main/
 1. 修改 `app/build.gradle.kts` 中的 `versionCode`（递增）与 `versionName`；
 2. 同步更新本文档中受影响的章节、`docs/ACCELERATION.md` 与 `README.md`（**直接改写正文，不追加更新日志式条目**），如有网络配置变化同步提交 `network-config.json`（含 `version` 与 `probe` 样本）；
 3. `./gradlew assembleRelease` 生成 APK；
-4. 提交并推送代码，打同名标签（当前为 `v0.13`）到 GitHub 与码云；
+4. 提交并推送代码，打同名标签（当前为 `v0.13.1`）到 GitHub 与码云；
 5. 在两个平台创建同名 Release：GitHub 上传 `xingbang-v{版本}.apk`，码云上传 `GitHub星榜-v{版本}.apk`，填写更新说明；
 6. 下载两处附件并校验 SHA-256 与本地 APK 一致；
 7. 旧版本 App 启动检查或手动检查即可发现新版本，弹窗引导用户经内置下载器更新。
@@ -711,7 +712,8 @@ app/src/main/
 | 组件 | 作用 |
 | --- | --- |
 | `rememberAutoTranslated(text, enabled)` | 列表/详情中的短文本自动翻译状态机，返回当前展示文本与是否翻译中 |
-| `RepoCard(repo, rank, topBadge, followed, onToggleFollow, onClick)` | 榜单/搜索/关注列表卡片：名次、头像、全名、榜首称号备注（`topBadge` 由当前档位的 `badge` 传入）、已关注书签角标、描述（可翻译）、语言色点、Star、Fork；长按弹出「关注项目 / 取消关注」唯一菜单项 |
+| `RepoCard(repo, rank, topBadge, followed, onToggleFollow, onClick)` | 榜单/搜索/关注列表卡片：名次、头像、全名、榜首称号备注（`topBadge` 由当前档位的 `badge` 传入）、已关注书签角标、描述（可翻译）、语言色点、Star、Fork；长按弹出「关注项目 / 取消关注」唯一菜单项；外层容器为 `TintedCard`（Top 1 走强调渐变，其余纯 surface） |
+| `TintedCard(modifier, cornerRadius, accent, borderColor, innerModifier, content)` | 统一圆角卡片容器：`drawRoundRect` 单层自绘不透明底色/渐变 + 描边，不使用 shadow/blur/半透明叠层；`innerModifier` 在裁剪后应用 clickable，保证水波纹被圆角裁掉 |
 | `RepoMetaRow(repo, showForks)` | 语言、Star、Fork 一行元信息；详情卡片 `showForks = false` |
 | `OwnerAvatar(owner, size)` | 头像与首字母回退 |
 | `MessageState` | 空态 / 错误态 + 重试按钮的统一布局 |
@@ -763,7 +765,7 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
   ```
 
   产物位于 `app/build/outputs/apk/`。离线环境可在命令前加 `--offline` 并设置 `GRADLE_USER_HOME`（缓存齐全时）。
-- **签名**：`release` 构建使用项目正式签名（RSA 2048，有效期 10000 天，证书 `CN=Xingbang`）。密钥库路径、别名与密码由 `local.properties`（已在 `.gitignore` 中忽略）或环境变量 `XINGBANG_STORE_FILE` / `XINGBANG_STORE_PASSWORD` / `XINGBANG_KEY_ALIAS` / `XINGBANG_KEY_PASSWORD` 提供，未配置时回退 debug 签名并打印警告；证书 SHA-256 公开在 README「签名指纹」，发布前用 `apksigner verify --print-certs` 核对。0.12.5 起由 debug 签名迁移（v0.13 沿用同一证书），旧版用户需先卸载重装（关注列表可导出后导入）；密钥库与密码必须离线备份，丢失后无法再给现有用户发更新。`isMinifyEnabled = true` + `isShrinkResources = true`，启用 R8 代码压缩与资源压缩（规则见 `app/proguard-rules.pro`），0.12.1 起安装包由约 11.4 MB 降到约 1.7 MB。`allowBackup = false`，Token 与翻译 Key 不进入系统云备份。
+- **签名**：`release` 构建使用项目正式签名（RSA 2048，有效期 10000 天，证书 `CN=Xingbang`）。密钥库路径、别名与密码由 `local.properties`（已在 `.gitignore` 中忽略）或环境变量 `XINGBANG_STORE_FILE` / `XINGBANG_STORE_PASSWORD` / `XINGBANG_KEY_ALIAS` / `XINGBANG_KEY_PASSWORD` 提供，未配置时回退 debug 签名并打印警告；证书 SHA-256 公开在 README「签名指纹」，发布前用 `apksigner verify --print-certs` 核对。0.12.5 起由 debug 签名迁移（v0.13.1 沿用同一证书），旧版用户需先卸载重装（关注列表可导出后导入）；密钥库与密码必须离线备份，丢失后无法再给现有用户发更新。`isMinifyEnabled = true` + `isShrinkResources = true`，启用 R8 代码压缩与资源压缩（规则见 `app/proguard-rules.pro`），0.12.1 起安装包由约 11.4 MB 降到约 1.7 MB。`allowBackup = false`，Token 与翻译 Key 不进入系统云备份。
 - **远程配置**：仓库根目录 `network-config.json` 即 App 启动拉取的配置源，修改后推送到两个平台的主分支即可热更新线路，无需发版（详细格式见 6.3）。
 
 ---
@@ -780,7 +782,7 @@ App 不包含统计 SDK、广告 SDK、崩溃上报；不申请通讯录、位�
 | Release 仅列最近 10 条 | 可按需增加“加载更多” |
 | 更新安装 | 走系统安装器，需要用户确认；不提供静默自更新 |
 | 大文件分段并发下载 | 已评估但暂缓：镜像 Range / 206 支持不一，优先做单流断点续传与跨线路校验；切换线路后仍从 0 重新下载 |
-| 签名 | 发布包使用项目正式签名（RSA 2048，证书 SHA-256 见 README「签名指纹」）；0.12.5 起由 debug 签名迁移、v0.13 沿用同一证书，旧版用户需先卸载重装 |
+| 签名 | 发布包使用项目正式签名（RSA 2048，证书 SHA-256 见 README「签名指纹」）；0.12.5 起由 debug 签名迁移、v0.13.1 沿用同一证书，旧版用户需先卸载重装 |
 | 关注仅为本地列表 | 最多 200 个项目；进入关注页自动刷新快照（10 分钟节流，受 API 额度限制），离线时展示本地快照；不跨设备同步，不提供“全部清空”，需逐个取消关注 |
 
 ---

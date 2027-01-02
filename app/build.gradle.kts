@@ -24,8 +24,8 @@ android {
         applicationId = "com.xingbang.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 32
-        versionName = "0.13"
+        versionCode = 33
+        versionName = "0.13.1"
 
         // GitHub 账号登录（设备码流程）所需的 OAuth App Client ID。Client ID 不是密钥，
         // 但必须与本 App 对应的 OAuth App 一致；可由 local.properties / 环境变量注入，

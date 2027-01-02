@@ -66,8 +66,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -287,24 +285,14 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
             }
         }
 
-        val heroShape = RoundedCornerShape(22.dp)
-        // 阴影放在最底层，背景与描边依次叠在上面，避免透明 Surface 的阴影盖住渐变。
-        Box(
+        // 顶部概况卡：交给 TintedCard 自绘不透明圆角渐变，去掉 shadow 与半透明叠层，
+        // 避免 elevation 图层按矩形 bounds 合成出直角色块。
+        TintedCard(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .shadow(1.dp, heroShape, clip = false)
-                .clip(heroShape)
-                .background(
-                    Brush.linearGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                            MaterialTheme.colorScheme.surface
-                        )
-                    ),
-                    heroShape
-                )
-                .border(1.dp, MaterialTheme.colorScheme.outline, heroShape)
+                .padding(horizontal = 16.dp),
+            cornerRadius = 22.dp,
+            accent = true
         ) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -415,8 +403,7 @@ fun DetailScreen(repo: Repo, onBack: () -> Unit, onDownload: (PendingDownload) -
                 .padding(bottom = 10.dp),
             shape = RoundedCornerShape(20.dp),
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            shadowElevation = 1.dp
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
         ) {
             val doc = readme
             val showBar = doc != null && doc.renderable && SettingsStore.translateEnabled && !translateNotNeeded
@@ -655,8 +642,7 @@ private fun ReleaseVersionCard(
             } else {
                 MaterialTheme.colorScheme.outline
             }
-        ),
-        shadowElevation = if (expanded) 2.dp else 0.dp
+        )
     ) {
         Column(Modifier.fillMaxWidth()) {
             // 卡片头：点软件名/版本名区域展开或收起日志；右侧独立按钮只负责下载推荐文件
