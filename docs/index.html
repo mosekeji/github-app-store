@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GitHub 星榜 · 国内网络，稳定刷 GitHub</title>
+<meta name="description" content="GitHub 星榜：应用商店式 Android GitHub 客户端，多线路测速竞速、缓存兜底、直连保底，五档榜单、README 汉化、Release 下载。免费无广告，v0.13.1。">
+<link rel="icon" href="assets/grid/01.png">
+<style>
+:root{
+  --bg:#062318; --bg2:#0a3022; --card:#0d3a29; --card2:#114632;
+  --line:rgba(61,220,132,.22); --line-strong:rgba(61,220,132,.45);
+  --fg:#f2fbf6; --muted:#9fc4b1; --green:#3ddc84; --green2:#2fc474;
+  --navy:#131a2b; --radius:20px;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:radial-gradient(1100px 600px at 50% -200px,#14563a 0%,transparent 70%),var(--bg);color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif;line-height:1.75;-webkit-font-smoothing:antialiased}
+a{color:var(--green);text-decoration:none}
+a:hover{text-decoration:underline}
+.wrap{max-width:1080px;margin:0 auto;padding:0 22px}
+nav{position:sticky;top:0;z-index:20;backdrop-filter:blur(14px);background:rgba(6,35,24,.86);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:22px;height:62px;overflow-x:auto;white-space:nowrap}
+.brand{font-weight:800;font-size:17px;color:var(--fg);letter-spacing:.3px}
+.brand span{color:var(--green)}
+nav a{color:var(--muted);font-size:14px}
+nav a:hover{color:var(--fg);text-decoration:none}
+nav .spacer{flex:1}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:11px 20px;border-radius:999px;font-weight:700;font-size:14px;background:var(--green);color:#062318;transition:transform .15s ease,background .15s ease}
+.btn:hover{background:#5ce89b;transform:translateY(-1px);text-decoration:none}
+.btn.ghost{background:transparent;color:var(--green);border:1px solid var(--line-strong)}
+.btn.ghost:hover{background:rgba(61,220,132,.1)}
+section{padding:72px 0 8px}
+.eyebrow{font-size:13px;letter-spacing:2px;color:var(--green);font-weight:700;text-transform:uppercase}
+h1{font-size:clamp(36px,7vw,64px);line-height:1.2;margin:18px 0 14px;letter-spacing:-1px}
+h1 em{font-style:normal;color:var(--green)}
+h2{font-size:clamp(26px,4vw,36px);margin:10px 0 12px;letter-spacing:-.5px}
+.lead{font-size:clamp(16px,2.2vw,20px);color:var(--muted);max-width:720px;margin:0}
+.hero{text-align:center;padding:76px 0 30px}
+.hero .pills{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin:26px 0 30px}
+.pill{background:rgba(61,220,132,.12);border:1px solid var(--line-strong);color:var(--green);padding:7px 17px;border-radius:999px;font-size:14px;font-weight:700}
+.hero .actions{display:flex;flex-wrap:wrap;gap:12px;justify-content:center}
+.hero .meta{margin-top:22px;color:var(--muted);font-size:13px}
+.divider{height:1px;background:linear-gradient(90deg,transparent,var(--line-strong),transparent);margin:56px 0 0}
+.grid{display:grid;gap:18px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g9{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.card{background:linear-gradient(160deg,var(--card2),var(--card));border:1px solid var(--line);border-radius:var(--radius);padding:24px}
+.card h3{margin:0 0 8px;font-size:18px}
+.card p{margin:0;color:var(--muted);font-size:14px}
+.num{display:inline-flex;width:30px;height:30px;align-items:center;justify-content:center;background:rgba(61,220,132,.15);color:var(--green);border-radius:9px;font-weight:800;font-size:14px;margin-bottom:12px}
+.video-box{display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:36px;align-items:center}
+video{width:100%;border-radius:18px;border:1px solid var(--line-strong);background:#000;display:block;aspect-ratio:9/16}
+.spec{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0}
+.spec span{font-size:12px;color:var(--muted);border:1px solid var(--line);border-radius:8px;padding:4px 10px}
+.shots img,.qrs img{width:100%;display:block;border-radius:12px;border:1px solid var(--line);cursor:zoom-in;transition:transform .15s ease}
+.shots img:hover,.qrs img:hover{transform:translateY(-3px)}
+.tag{font-size:12px;color:var(--muted);text-align:center;margin-top:8px}
+.copy{position:relative;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:24px}
+.copy pre{white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:14px;line-height:1.9;color:var(--fg);margin:0}
+.copy button{position:absolute;right:16px;top:16px;background:rgba(61,220,132,.14);border:1px solid var(--line-strong);color:var(--green);border-radius:9px;padding:6px 12px;font-size:12px;cursor:pointer;font-weight:700}
+.copy button:hover{background:rgba(61,220,132,.25)}
+.copy h3{margin:0 0 16px;font-size:17px}
+.qtitle{font-weight:700;font-size:14px;margin:0 0 10px}
+.download{background:linear-gradient(160deg,#124c34,#0a2f21);border:1px solid var(--line-strong);border-radius:26px;padding:44px;text-align:center;margin:20px 0 30px}
+.download h2{margin-top:0}
+.qr-inline{max-width:230px;margin:24px auto 0;border-radius:16px;overflow:hidden;border:1px solid var(--line-strong)}
+.qr-inline img{width:100%;display:block}
+footer{border-top:1px solid var(--line);margin-top:70px;padding:30px 0 50px;color:var(--muted);font-size:13px;text-align:center}
+.lightbox{position:fixed;inset:0;background:rgba(0,0,0,.9);display:none;align-items:center;justify-content:center;z-index:50;padding:24px;cursor:zoom-out}
+.lightbox img{max-width:min(100%,720px);max-height:92vh;border-radius:14px}
+.lightbox.on{display:flex}
+@media (max-width:820px){.g2,.g3{grid-template-columns:1fr}.g9{grid-template-columns:repeat(3,1fr)}.video-box{grid-template-columns:1fr}video{max-width:340px;margin:0 auto}section{padding-top:54px}.card{padding:20px}}
+@media (max-width:520px){.g9{grid-template-columns:repeat(2,1fr)}.download{padding:28px 18px}.wrap{padding:0 16px}}
+</style>
+</head>
+<body>
+<nav><div class="wrap">
+  <div class="brand">GitHub <span>星榜</span></div>
+  <a href="#video">宣传片</a><a href="#features">功能</a><a href="#grid">九宫格</a><a href="#qr">二维码</a><a href="#copy">文案</a><a href="#download">下载</a>
+  <span class="spacer"></span><a class="btn" href="#download">获取 App</a>
+</div></nav>
+
+<header class="hero"><div class="wrap">
+  <div class="eyebrow">开源 · Android · 免费无广告</div>
+  <h1>国内网络，<em>稳定刷 GitHub</em></h1>
+  <p class="lead" style="margin:0 auto">GitHub 星榜是一个应用商店式的 Android GitHub 客户端。启动自动测速、多线路竞速回退、接口缓存兜底、头像与 README 图片加速，直连永远保底 —— 把「在国内用手机稳定看 GitHub」当成第一优先级来做。</p>
+  <div class="pills"><span class="pill">多线路加速</span><span class="pill">五档榜单</span><span class="pill">README 汉化</span><span class="pill">正式签名</span><span class="pill">免费无广告</span></div>
+  <div class="actions"><a class="btn" href="#download">下载 v0.13.1</a><a class="btn ghost" href="https://github.com/mosekeji/github-app-store" target="_blank" rel="noopener">GitHub 仓库</a><a class="btn ghost" href="https://gitee.com/mstf/github-app-store" target="_blank" rel="noopener">码云镜像</a></div>
+  <div class="meta">Kotlin + Jetpack Compose · Android 8.0+ · 当前版本 v0.13.1 · 非官方客户端，与 GitHub, Inc. 无任何关联</div>
+</div></header>
+
+<section id="video"><div class="wrap">
+  <div class="eyebrow">宣传片</div><h2>71 秒，把项目讲清楚</h2>
+  <p class="lead">竖屏 1080×1920，核心加速能力放在最前面；片尾不附二维码，只提示「去 GitHub 搜索 / 去码云搜索」。</p>
+  <div class="video-box" style="margin-top:28px">
+    <video controls playsinline preload="metadata" poster="assets/cover.png"><source src="assets/video.mp4" type="video/mp4">你的浏览器不支持视频播放，可<a href="assets/video.mp4">直接下载宣传片</a>。</video>
+    <div>
+      <div class="card" style="margin-bottom:16px"><span class="num">01</span><h3>先讲最大特点</h3><p>国内通过多种加速优化方式，达到手机端稳定查看 GitHub 的目的 —— 多线路测速竞速、缓存兜底、图片加速、直连保底。</p></div>
+      <div class="card" style="margin-bottom:16px"><span class="num">02</span><h3>再讲全部功能</h3><p>五档榜单、18 个分类与搜索、详情页 README 自动汉化、Release 一键下载、关注与备份、账号登录、启动检查更新。</p></div>
+      <div class="card"><span class="num">03</span><h3>最后讲怎么拿</h3><p>去 GitHub 搜索，或者去码云搜索「GitHub 星榜」。片尾无二维码，降低平台审核风险。</p></div>
+      <div class="spec"><span>71.0 秒</span><span>1080×1920</span><span>30 fps</span><span>H.264 + AAC</span><span>竖屏</span></div>
+      <a class="btn ghost" href="assets/video.mp4" download>下载宣传片 MP4</a>
+    </div>
+  </div>
+</div></section>
+<div class="wrap"><div class="divider"></div></div>
+
+<section id="features"><div class="wrap">
+  <div class="eyebrow">核心能力</div><h2>为什么在国内也能稳定用</h2>
+  <p class="lead">加速不是单一代理，而是一整套可靠性设计：先测再用、竞速回退、缓存兜底、直连保底。</p>
+  <div class="grid g3" style="margin-top:30px">
+    <div class="card"><span class="num">1</span><h3>启动自动测速</h3><p>拉取远程 network-config.json，先探 2KB 延迟并校验 ZIP 文件头，再对前 4 名实测 256KB 吞吐；拦截页不会被排到最前。</p></div>
+    <div class="card"><span class="num">2</span><h3>多线路竞速回退</h3><p>镜像按 scenes 声明支持下载 / 头像，失败自动换线路，连续失败 2 次冷却 30 分钟，直连永远保底。</p></div>
+    <div class="card"><span class="num">3</span><h3>ETag / 304 缓存</h3><p>公开只读结果落盘缓存，304 复用正文；断网、限流时回退旧数据，改善冷启动与匿名配额。</p></div>
+    <div class="card"><span class="num">4</span><h3>头像图片加速</h3><p>直连与至多两个支持图片的镜像并行竞速，校验文件头并做内存 + 磁盘缓存，不携带 Token。</p></div>
+    <div class="card"><span class="num">5</span><h3>README 图片拦截</h3><p>WebView 拦截 GitHub 图片主机，并行竞速后回退原链接，正文徽章与截图不再一片空白。</p></div>
+    <div class="card"><span class="num">6</span><h3>下载可靠</h3><p>进度、速度、取消、断点续传；失败自动换线路；完成后按 SHA-256 校验 Release 资产。</p></div>
+  </div>
+  <div class="grid g2" style="margin-top:18px">
+    <div class="card"><h3>五档榜单</h3><p>新秀 / 日 / 周 / 月 / 总（历史总榜），首次打开默认新秀榜；榜首称号据实标注（新秀之星 / 今日之星 / 本周之星 / 月度之星 / 星冠）；日 / 周 / 月规则一致，只差时间窗口。首屏 30 个，下滑自动追加下一页。</p></div>
+    <div class="card"><h3>看项目、下 Release</h3><p>18 个编辑分类与项目搜索；详情页 README 自动汉化、打星、关注、分享、一键下载 Release；关注按更新时间倒序，换机可导出 / 导入备份。</p></div>
+    <div class="card"><h3>账号与安全</h3><p>GitHub 设备码登录与 Token 登录，令牌经 Android Keystore 加密后只存本机；设置页不保留任何 Token 入口，全部集中在「我的 → 账号设置」。</p></div>
+    <div class="card"><h3>设置与更新</h3><p>翻译引擎、固定镜像、深浅主题；启动自动检查新版本，GitHub / 码云双更新源并行竞速，主源不可用自动回退。</p></div>
+  </div>
+</div></section>
+<div class="wrap"><div class="divider"></div></div>
+
+<section id="grid"><div class="wrap">
+  <div class="eyebrow">朋友圈九宫格</div><h2>9 张图看懂这个项目</h2>
+  <p class="lead">1080×1080 正方形，按 1→9 顺序选图；微信会按选择顺序排列，不会被裁切。点击可放大。</p>
+  <div class="grid g9 shots" style="margin-top:28px">
+    <div><img src="assets/grid/01.png" alt="封面主视觉"><div class="tag">01 封面主视觉</div></div>
+    <div><img src="assets/grid/02.png" alt="国内加速"><div class="tag">02 核心卖点 · 国内加速</div></div>
+    <div><img src="assets/grid/03.png" alt="五档榜单"><div class="tag">03 五档榜单</div></div>
+    <div><img src="assets/grid/04.png" alt="分类与搜索"><div class="tag">04 首页分类与搜索</div></div>
+    <div><img src="assets/grid/05.png" alt="详情与汉化"><div class="tag">05 项目详情与汉化</div></div>
+    <div><img src="assets/grid/06.png" alt="下载与 Release"><div class="tag">06 下载与 Release</div></div>
+    <div><img src="assets/grid/07.png" alt="关注与备份"><div class="tag">07 关注与备份</div></div>
+    <div><img src="assets/grid/08.png" alt="我的与账号"><div class="tag">08 我的与账号</div></div>
+    <div><img src="assets/grid/09.png" alt="下载方式"><div class="tag">09 下载方式</div></div>
+  </div>
+  <p style="margin-top:20px;color:var(--muted);font-size:14px">九宫格整图预览：<a href="assets/grid-preview.png" target="_blank">打开预览</a>　·　第 5 张（正中间）可换成下方二维码版，页码统一 05 / 09。</p>
+</div></section>
+<div class="wrap"><div class="divider"></div></div>
+
+<section id="qr"><div class="wrap">
+  <div class="eyebrow">二维码装饰版</div><h2>中间那张，放个码</h2>
+  <p class="lead">四个版本都指向码云发行版 <a href="https://gitee.com/mstf/github-app-store/releases" target="_blank" rel="noopener">gitee.com/mstf/github-app-store/releases</a>，同为 1080×1080、页码 05 / 09，直接替换九宫格第 5 张即可。</p>
+  <div class="grid g2 qrs" style="margin-top:28px">
+    <div><p class="qtitle">A · 主视觉介绍版（推荐）</p><img src="assets/qr/01.png" alt="A 主视觉介绍版"><div class="tag">项目介绍 + 二维码，与封面呼应</div></div>
+    <div><p class="qtitle">B · 极简大码版</p><img src="assets/qr/02.png" alt="B 极简大码版"><div class="tag">扫码优先，识别率最高</div></div>
+    <div><p class="qtitle">C · 文字介绍版</p><img src="assets/qr/03.png" alt="C 文字介绍版"><div class="tag">信息最全，适合转发给朋友</div></div>
+    <div><p class="qtitle">D · 九宫格同款版</p><img src="assets/qr/04.png" alt="D 九宫格同款版"><div class="tag">版式与其余 8 张完全一致</div></div>
+  </div>
+  <p style="margin-top:20px;color:var(--muted);font-size:14px">四版对照：<a href="assets/qr-preview.png" target="_blank">打开版本预览</a>　·　⚠️ 二维码适合朋友圈/私域，短视频平台片尾不建议出现，审核风险较高。</p>
+</div></section>
+<div class="wrap"><div class="divider"></div></div>
+
+<section id="copy"><div class="wrap">
+  <div class="eyebrow">推广文案</div><h2>复制就能发</h2>
+  <p class="lead">抖音标题与发布介绍、朋友圈短版 / 长版，全部围绕「在国内用手机稳定刷 GitHub」展开。</p>
+  <div class="grid" style="margin-top:28px;gap:16px">
+    <div class="copy"><button data-copy="t1">复制</button><h3>抖音标题（推荐第 1 条）</h3><pre id="t1">在国内用手机稳定刷 GitHub，我做了个 App
+手机刷 GitHub 总打不开？试试这个多线路加速
+五档榜单 + 多线路加速，手机看 GitHub 终于不卡了
+免费无广告的 GitHub 安卓客户端，国内也能稳定用
+自己写了个 App：国内网络，稳定刷 GitHub</pre></div>
+    <div class="copy"><button data-copy="t2">复制</button><h3>抖音发布介绍文字</h3><pre id="t2">在国内用手机刷 GitHub，最怕的不是没内容，是打不开、加载慢、图片出不来。
+
+GitHub 星榜做的就是这件事：启动自动测速，多线路竞速回退，接口 ETag 缓存，断网还能用旧数据兜底，头像和说明文档图片都走加速，直连永远保底。
+
+功能也齐：
+· 新秀 / 日 / 周 / 月 / 总 五档榜单，榜首称号据实标注
+· 18 个分类、搜索项目、下滑自动加载下一页
+· 详情页 README 自动汉化，一键下载 Release
+· 下载断点续传、失败自动换线路、下完做 SHA-256 校验
+· 关注按更新时间倒序，换手机可导出 / 导入备份
+· GitHub 账号设备码登录、Token 登录，密钥加密存本机
+· 启动自动检查新版本，GitHub / 码云双更新源
+
+Android 8.0+，免费无广告，正式签名，v0.13.1。
+下载方式：去 GitHub 搜索，或者去码云搜索。
+
+#GitHub #开源项目 #安卓App #程序员 #宝藏App</pre></div>
+    <div class="copy"><button data-copy="t3">复制</button><h3>朋友圈短版（配九宫格，推荐）</h3><pre id="t3">折腾了好一阵子的小作品：GitHub 星榜 🌿
+
+做它最大的目标就一个 —— 在国内网络下，用手机稳定看 GitHub。启动自动测速、多线路竞速回退、接口缓存兜底、头像和 README 图片加速，直连永远保底。
+
+五档榜单、README 自动汉化、Release 直接下、关注按更新时间倒序；账号登录和令牌都加密存在本机。Android 免费无广告，v0.13.1 已发布。
+
+九张图是功能速览，去 GitHub 或码云搜「GitHub 星榜」就能找到。欢迎拍砖 🙌</pre></div>
+    <div class="copy"><button data-copy="t4">复制</button><h3>朋友圈长版</h3><pre id="t4">【自己做了个 Android 小工具：GitHub 星榜】
+
+起因很简单：手机上想看看 GitHub 今天有什么热门项目，经常打不开、加载半天、图片一片空白。所以把「国内稳定访问」当成第一优先级来做：
+
+· 启动时自动测速，先探延迟再实测吞吐，拦截页不会被排到最前
+· 多线路竞速回退，失败自动换线路，直连永远保底
+· 接口 ETag / 304 缓存，断网、限流时回退旧数据
+· 头像与 README 图片并行竞速，带内存 + 磁盘缓存
+
+用起来就顺手了：新秀 / 日 / 周 / 月 / 总五档榜单，18 个编辑分类，搜索和下滑自动加载；点开是项目详情，README 自动汉化，打星、关注、分享、一键下 Release 都在这一页；下载支持进度、断点续传、失败换线路和 SHA-256 校验。关注列表按最近更新时间倒序，换手机能导出导入备份。
+
+也支持 GitHub 账号设备码登录和 Token 登录，令牌经 Android Keystore 加密后只存本机，还能管理自己的仓库。设置里能换翻译引擎、固定镜像、切深浅主题；启动自动检查新版本，GitHub / 码云双更新源。
+
+Kotlin + Jetpack Compose 写的，正式签名，免费无广告，Android 8.0+，当前 v0.13.1。项目开源在 GitHub 和码云，搜「GitHub 星榜」即可。有兴趣可以试试，问题和建议都欢迎 🙏</pre></div>
+  </div>
+  <p style="margin-top:20px;color:var(--muted);font-size:14px">完整文案（含九宫格顺序、评论置顶建议、审核提醒）：<a href="PROMO_COPY.md" target="_blank">PROMO_COPY.md</a></p>
+</div></section>
+<div class="wrap"><div class="divider"></div></div>
+
+<section id="download"><div class="wrap">
+  <div class="download">
+    <div class="eyebrow">获取方式</div><h2>去 GitHub 搜索，或去码云搜索</h2>
+    <p class="lead" style="margin:0 auto">搜索「GitHub 星榜」，或直接打开项目主页的 Releases 页面下载 v0.13.1 安装包。</p>
+    <div class="actions" style="display:flex;flex-wrap:wrap;gap:12px;justify-content:center;margin-top:26px">
+      <a class="btn" href="https://github.com/mosekeji/github-app-store/releases/latest" target="_blank" rel="noopener">GitHub Releases</a>
+      <a class="btn" href="https://gitee.com/mstf/github-app-store/releases" target="_blank" rel="noopener">码云 Releases</a>
+      <a class="btn ghost" href="assets/poster.png" target="_blank">查看宣传海报</a>
+    </div>
+    <div class="qr-inline"><img src="assets/qr/01.png" alt="下载二维码"></div>
+    <p style="color:var(--muted);font-size:13px;margin:14px 0 0">扫码直达码云发行版 · v0.13.1 · 正式签名 23a5f382…4198</p>
+  </div>
+  <p style="color:var(--muted);font-size:13px;text-align:center">界面示意图按当前实现绘制（预置演示数据），非真机截屏；本项目为非官方客户端，与 GitHub, Inc. 无任何关联。</p>
+</div></section>
+
+<footer><div class="wrap">GitHub 星榜 · v0.13.1 · 开源在 <a href="https://github.com/mosekeji/github-app-store" target="_blank" rel="noopener">GitHub</a> 与 <a href="https://gitee.com/mstf/github-app-store" target="_blank" rel="noopener">码云</a>　|　宣传素材与文案随项目一并开源</div></footer>
+<div class="lightbox" id="lb"><img id="lbimg" src="" alt="放大预览"></div>
+<script>
+document.querySelectorAll('[data-copy]').forEach(function(b){
+  b.addEventListener('click',function(){
+    var t=document.getElementById(b.dataset.copy).innerText;
+    function ok(){var o=b.innerText;b.innerText='已复制';setTimeout(function(){b.innerText=o},1500)}
+    if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(ok)}else{
+      var a=document.createElement('textarea');a.value=t;document.body.appendChild(a);a.select();try{document.execCommand('copy');ok()}catch(e){}document.body.removeChild(a);
+    }
+  });
+});
+var lb=document.getElementById('lb'),lbi=document.getElementById('lbimg');
+document.querySelectorAll('.shots img,.qrs img').forEach(function(im){im.addEventListener('click',function(){lbi.src=im.src;lb.classList.add('on')})});
+lb.addEventListener('click',function(){lb.classList.remove('on')});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')lb.classList.remove('on')});
+</script>
+</body>
+</html>

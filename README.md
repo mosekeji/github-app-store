@@ -13,6 +13,7 @@ GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是 **
 - GitHub：<https://github.com/mosekeji/github-app-store>
 - 码云镜像：<https://gitee.com/mstf/github-app-store>
 - 安装包下载：见下方「下载」
+- 宣传页：<https://mosekeji.github.io/github-app-store/>（宣传片、九宫格、二维码与文案，素材在 [`docs/`](./docs/)）
 
 ## 界面预览
 
@@ -59,6 +60,21 @@ GitHub 星榜是一个应用商店式的 Android GitHub 客户端：首页是 **
 | 总榜 | 全历史（无时间窗口） | `stars:>=10000` | 星冠 | 全历史累计 Star 排行，包含已停更的经典项目 |
 
 选中分类时会在 `q` 前加 `topic:<分类 topic>`。GitHub Search 的排序只有 `sort=stars`（累计总 Star），**不支持“窗口内 Star 增量”排序**；时间窗口只做筛选。**日 / 周 / 月三档规则完全一致**：同一 `stars:>=1000` 门槛 + `pushed:>=<近 N 天>`，只有窗口长度不同，不做体量分层之类的人为干预。因此按累计总 Star 取头部时三档内容会自然重合，这是规则下的据实结果，不是数据取错；新秀榜用 `created:` 并叠加活跃条件，总榜用 `allTime` 去掉时间窗口，各自独立。`PeriodOption.rookie` 决定用 `created:` 还是 `pushed:`，`activeDays` 给新秀榜叠加活跃条件，`allTime` 表示不加时间窗口，`badge` 是榜首称号备注。五档查询串不同，`cachedJson` 的按页缓存与 ETag / 304 天然分家，切换周期会重置到第 1 页；GitHub Search 只返回前 1000 条结果，因此追加并非真无限（每页 30 条最多 34 页）。所有榜单都不等同于 Star 净增榜，做增量榜需自建快照差分或 GraphQL 星标时间线。
+
+## 宣传素材
+
+[`docs/index.html`](./docs/index.html) 是项目宣传页（GitHub Pages 同源），`docs/assets/` 下随仓库开源全部宣传素材：
+
+| 素材 | 路径 | 说明 |
+| --- | --- | --- |
+| 抖音宣传片 | `docs/assets/video.mp4` | 71 秒竖屏 1080×1920，加速能力前置，片尾无二维码 |
+| 视频封面 | `docs/assets/cover.png` | 竖屏封面 |
+| 项目海报 | `docs/assets/poster.png` | 1200×1600 海报（高清版另见仓库根目录 `docs/poster.png`） |
+| 朋友圈九宫格 | `docs/assets/grid/01.png` ~ `09.png` | 1080×1080，按编号顺序选图 |
+| 二维码四版 | `docs/assets/qr/01.png` ~ `04.png` | 指向码云发行版，可替换九宫格第 5 张 |
+| 推广文案 | `docs/PROMO_COPY.md` | 抖音标题 / 发布介绍、朋友圈短长版、九宫格顺序与审核提醒 |
+
+界面示意图按当前实现绘制（预置演示数据），非真机截屏。
 
 ## 技术方案
 
